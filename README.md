@@ -76,8 +76,8 @@ The dashboard (`src/dashboard.ts`) shows success and failure rate, the most used
 
 Setup, once:
 1. Create an API token at Cloudflare → My Profile → API Tokens → Create Token → Custom, with permission **Account · Account Analytics · Read** and nothing else.
-2. `npx wrangler secret put CF_ANALYTICS_TOKEN` (paste the token) and `npx wrangler secret put ADMIN_PASSWORD` (a long random password).
-3. Deploy. For `npm run dashboard` put `CLOUDFLARE_API_TOKEN=...` in `.env.dashboard` (git-ignored).
+2. Set both as secrets in the Cloudflare dashboard: Workers & Pages → `interviewsyntax-backend` → Settings → Variables and Secrets → Add, type **Secret**: `CF_ANALYTICS_TOKEN` (the token) and `ADMIN_PASSWORD` (a long random password you make up and keep in a password manager). Do not use `npx wrangler secret put` from a non-interactive shell: it saved empty values here. Never paste either value into chat or a file; if one is exposed, roll the token or set a new password.
+3. Deploy (the Worker builds its app once per instance, so secret changes need a new deploy). Check that `/admin` answers 401 without the password; a 404 means `ADMIN_PASSWORD` is empty or missing, so enter it again. For `npm run dashboard` put `CLOUDFLARE_API_TOKEN=...` in `.env.dashboard` (git-ignored).
 
 Reading it: route counts include only calls that reached the server. The CDN answers most repeat requests, so these numbers are the load the backend really carried. Company clicks are reported by the browser, so cached page views are included.
 
