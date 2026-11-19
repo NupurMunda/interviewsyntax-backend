@@ -34,7 +34,7 @@ All `GET`, under `/v1`. Success is `{data, meta}`, errors are `{error:{code,mess
 | `/companies/:slug/ai` | AI questions; each item has `has_answer` (true when a written answer exists) |
 | `/companies/:slug/behavioral` | values and topics |
 | `/resources/:id` | one resource; the only route that returns `content_md`, and carries its written interview `answer` (or `null`) |
-| `/prep/:kind` | `ai`: the questions that have a written answer, newest first, each with its `written` date. `system-design`: every question with its collected solution `links` (label and https url). Both include `meta.questions` (all questions) and per-topic `answered` / `total`. Optional `topic`, `page`, `limit` |
+| `/prep/:kind` | `ai`: the questions that have a written answer, newest first, each with its `written` date. `system-design`: every question with its collected solution `links` (label and https url). Both include `meta.questions` (all questions) and per-topic `answered` / `total`. Both also include `meta.companies` (companies with at least one listed question, with counts) for the company filter. Optional `topic`, `company` (a company slug, can be combined with `topic`), `page`, `limit` |
 | `/sources` | credits and licenses |
 
 `time_window` is `30d`, `3m`, `6m` (default), `6m+` or `all`. Send `6m+` URL-encoded as `6m%2B`. If the window (after filters) has fewer than 5 rows, the response falls back to `all` and sets `meta.fallback: true` and `meta.time_window: "all"`.

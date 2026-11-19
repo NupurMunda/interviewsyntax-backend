@@ -409,7 +409,7 @@ describe('interview answers', () => {
     const { res, body } = await get('/prep/ai');
     expect(res.status).toBe(200);
     expect(body.data).toEqual([{ id: 1, title: 'Fixture AI question one', topics: ['Topic AI'], written: '2026-01-03', summary: null, concepts: [], links: [] }]);
-    expect(body.meta).toEqual({ page: 1, limit: 20, total: 1, questions: 2, topics: [{ name: 'Topic AI', answered: 1, total: 2 }] });
+    expect(body.meta).toEqual({ page: 1, limit: 20, total: 1, questions: 2, topics: [{ name: 'Topic AI', answered: 1, total: 2 }], companies: [{ slug: 'acme', name: 'Acme', total: 1 }] });
   });
 
   it('GET /prep/system-design lists the visible hld questions with their links in order', async () => {
@@ -427,6 +427,21 @@ describe('interview answers', () => {
   it('filters by topic, and a topic with no answers is empty', async () => {
     expect((await get('/prep/ai?topic=Topic%20AI')).body.meta.total).toBe(1);
     expect((await get('/prep/ai?topic=Nothing')).body.data).toEqual([]);
+  });
+
+  it('filters by company, alone or together with a topic', async () => {
+    expect((await get('/prep/ai?company=acme')).body.data.map((q: any) => q.id)).toEqual([1]);
+    expect((await get('/prep/ai?company=acme&topic=Topic%20AI')).body.meta.total).toBe(1);
+    expect((await get('/prep/ai?company=acme&topic=Nothing')).body.data).toEqual([]);
+    expect((await get('/prep/ai?company=globex')).body.data).toEqual([]);
+    expect((await get('/prep/ai?company=Not%20A%20Slug')).res.status).toBe(400);
+  });
+
+  it('lists only companies that have a listed question, with counts, for the company filter', async () => {
+    const ai = (await get('/prep/ai')).body.meta.companies;
+    expect(ai).toEqual([{ slug: 'acme', name: 'Acme', total: 1 }]);
+    const hld = (await get('/prep/system-design')).body.meta.companies.map((c: any) => c.slug);
+    expect(hld).toContain('acme');
   });
 
   it('never shows an answer that belongs to a hidden source', async () => {

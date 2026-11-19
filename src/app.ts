@@ -116,7 +116,9 @@ async function visitorId(ip: string, day: string, pepper: string): Promise<strin
 }
 
 const prepKind = z.enum(['ai', 'system-design']);
-const prepQuery = z.object({ ...paging, topic: z.string().trim().min(1).max(80).optional() }).strict();
+const prepQuery = z
+  .object({ ...paging, topic: z.string().trim().min(1).max(80).optional(), company: z.string().regex(/^[a-z0-9-]{1,60}$/).optional() })
+  .strict();
 
 const paged = (page: number, limit: number) => ({ page, limit, offset: (page - 1) * limit });
 
@@ -208,9 +210,9 @@ export function createApp(store: DataStore, config: AppConfig) {
   v1.get('/prep/:kind', async (c) => {
     const kind = prepKind.safeParse(c.req.param('kind'));
     if (!kind.success) throw new HttpError(404, 'not_found', 'unknown section');
-    const { topic, page, limit } = parse(c, prepQuery);
-    const { items, total, questions, topics } = await store.listPrep(kind.data, topic, paged(page, limit));
-    return listing(c, items, page, limit, total, { questions, topics });
+    const { topic, company, page, limit } = parse(c, prepQuery);
+    const { items, total, questions, topics, companies } = await store.listPrep(kind.data, { topic, company }, paged(page, limit));
+    return listing(c, items, page, limit, total, { questions, topics, companies });
   });
 
   v1.get('/resources/:id', async (c) => {

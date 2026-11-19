@@ -236,13 +236,14 @@ export function createStore(run: Run): DataStore {
       return { values: await values(companyId), topics };
     },
 
-    async listPrep(kind, topic, { limit, offset }) {
+    async listPrep(kind, { topic, company }, { limit, offset }) {
       const category = PREP_CATEGORY[kind];
       // AI prep lists the questions that have a written answer; system design lists every question with its collected links.
       const listAll = kind === 'system-design';
       const where = `FROM ${listAll ? '' : 'question_answers qa JOIN '}resources r ${listAll ? '' : 'ON r.id = qa.resource_id '}JOIN sources s ON s.id = r.source_id
-        WHERE r.category = ? AND ${VISIBLE} AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(r.topics) j WHERE j.value = ?))`;
-      const params = [category, topic ?? null, topic ?? null];
+        WHERE r.category = ? AND ${VISIBLE} AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(r.topics) j WHERE j.value = ?))
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM company_resources cr JOIN companies c ON c.id = cr.company_id WHERE cr.resource_id = r.id AND c.slug = ?))`;
+      const params = [category, topic ?? null, topic ?? null, company ?? null, company ?? null];
       const rows = await run(`SELECT r.id, r.title, r.topics, ${listAll ? 'NULL' : 'qa.written'} AS written ${where} ORDER BY ${listAll ? '' : 'qa.written DESC, '}r.id LIMIT ? OFFSET ?`, [...params, limit, offset]);
       const ids = rows.map((r) => num(r.id));
       const linkRows = listAll && ids.length
@@ -263,6 +264,12 @@ export function createStore(run: Run): DataStore {
          LEFT JOIN question_answers qa ON qa.resource_id = r.id
          WHERE r.category = ? AND ${VISIBLE} GROUP BY j.value ORDER BY total DESC, name`, [category],
       );
+      // Companies that have at least one listed question (answered ones for AI prep), for the company filter.
+      const perCompany = await run(
+        `SELECT c.slug, c.name, COUNT(DISTINCT r.id) AS total
+         FROM company_resources cr JOIN companies c ON c.id = cr.company_id JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
+         ${listAll ? '' : 'JOIN question_answers qa ON qa.resource_id = r.id '}WHERE r.category = ? AND ${VISIBLE} GROUP BY c.id ORDER BY total DESC, c.name`, [category],
+      );
       return {
         items: rows.map((r) => ({
           id: num(r.id), title: String(r.title), topics: topics(r.topics), written: str(r.written),
@@ -273,6 +280,7 @@ export function createStore(run: Run): DataStore {
         total: await total(`SELECT COUNT(*) AS n ${where}`, params),
         questions: await total(`SELECT COUNT(*) AS n FROM resources r JOIN sources s ON s.id = r.source_id WHERE r.category = ? AND ${VISIBLE}`, [category]),
         topics: perTopic.map((r) => ({ name: String(r.name), answered: num(r.answered), total: num(r.total) })),
+        companies: perCompany.map((r) => ({ slug: String(r.slug), name: String(r.name), total: num(r.total) })),
       };
     },
 

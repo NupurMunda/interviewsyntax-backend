@@ -143,9 +143,16 @@ export interface PrepTopic {
   total: number;
 }
 
+export interface PrepCompany {
+  slug: string;
+  name: string;
+  total: number;
+}
+
 export interface PrepList extends Page<PrepItem> {
   questions: number;
   topics: PrepTopic[];
+  companies: PrepCompany[];
 }
 
 export interface ResourceDetail extends ListItem {
@@ -191,7 +198,7 @@ export interface DataStore {
   listAi(companyId: number, paging: Paging): Promise<Page<AiItem>>;
   getBehavioral(companyId: number): Promise<{ values: Value[]; topics: Topic[] }>;
   getResource(id: number): Promise<ResourceDetail | null>;
-  listPrep(kind: PrepKind, topic: string | undefined, paging: Paging): Promise<PrepList>;
+  listPrep(kind: PrepKind, filters: { topic?: string; company?: string }, paging: Paging): Promise<PrepList>;
   listSources(): Promise<SourceCredit[]>;
   getGraph(limit: number): Promise<Graph>;
 }
