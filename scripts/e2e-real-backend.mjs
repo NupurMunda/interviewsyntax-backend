@@ -2,7 +2,7 @@
 // roundwise-frontend, and stops it, workerd included, when this process is stopped.
 // Usage: node scripts/e2e-real-backend.mjs [port]
 //   E2E_KB_DB=<path>        content to load instead of fixtures/sample.db (read-only; used by the load test)
-//   E2E_LIMITS=production   use the production rate limits (60/min reads, 10/min sign-in) instead of the relaxed test ones
+//   E2E_LIMITS=production   use the production rate limits (see PRODUCTION below) instead of the relaxed test ones
 //        (stop it with Ctrl+C or by killing this process)
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,7 +14,9 @@ const root = new URL('..', import.meta.url).pathname.replace(/^\/(\w:)/, '$1');
 const baseConfig = join(root, 'tests/e2e-real/wrangler.toml');
 const production = process.env.E2E_LIMITS === 'production';
 const config = production ? join(root, 'tests/e2e-real/wrangler.production-limits.toml') : baseConfig;
-if (production) writeFileSync(config, readFileSync(baseConfig, 'utf8').replace(/limit = 10000/, 'limit = 60').replace(/limit = 1000,/, 'limit = 10,'));
+// Each binding's production value (keep in step with wrangler.toml); the test file raises them for browser tests.
+const PRODUCTION = { RATE_LIMITER: 60, AUTH_LIMITER: 30, ME_LIMITER: 240, LIST_LIMITER: 30, DASHBOARD_LIMITER: 10 };
+if (production) writeFileSync(config, Object.entries(PRODUCTION).reduce((text, [name, limit]) => text.replace(new RegExp(String.raw`(name = "${name}"[^\[]*?limit = )\d+`), `$1${limit}`), readFileSync(baseConfig, 'utf8').replace(/^DASHBOARD_\w+_DAILY_ROWS.*\n/gm, '')));
 const port = Number(process.argv[2] ?? 8811);
 const state = mkdtempSync(join(tmpdir(), 'iw-e2e-'));
 const run = (...a) => runWrangler([...a, '--config', config, '--local', '--persist-to', state], { cwd: root });

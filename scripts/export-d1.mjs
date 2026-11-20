@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DERIVED_TABLES_SQL, EDGES_DDL, SOURCES_DDL, STATS_DDL } from '../src/store/queries.ts';
+import { CONTENT_TOTALS_DDL, CONTENT_TOTALS_FILL } from '../src/user/queries.ts';
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
 const dbPath = process.env.KB_DB_PATH ?? 'C:\\Project\\kb\\data\\kb.db';
@@ -75,6 +76,9 @@ for (const [table, query] of tables) {
   }
   flush();
 }
+// Counted by D1 itself from the rows just loaded, after every row is in (so it matches the content by construction).
+schema.push('DROP TABLE IF EXISTS content_totals;', `${CONTENT_TOTALS_DDL};`);
+out.push(`${CONTENT_TOTALS_FILL};`);
 const indexSql = tables.flatMap(([table]) => indexes(table).map((sql) => `${sql};`));
 
 mkdirSync(path.dirname(outFile), { recursive: true });

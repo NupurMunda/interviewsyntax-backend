@@ -8,6 +8,8 @@ compatibility_date = "2025-01-01"
 [vars]
 AUTH_ENABLED = "true"
 SELF_SERVICE_DELETE = "true"            # test provider returns auth_time; real Google is unverified, so production keeps this off
+DASHBOARD_USER_DAILY_ROWS = "1000000000"   # relaxed for browser tests and run 1; the production-limits run removes these two and uses the defaults
+DASHBOARD_GLOBAL_DAILY_ROWS = "1000000000"
 PUBLIC_ORIGIN = "http://127.0.0.1:8812"
 IDP_BASE = "http://127.0.0.1:8812/__idp"
 GOOGLE_CLIENT_ID = "e2e-client-id.apps.test"
@@ -38,3 +40,21 @@ name = "AUTH_LIMITER"
 type = "ratelimit"
 namespace_id = "1002"
 simple = { limit = 1000, period = 60 }
+
+[[unsafe.bindings]]
+name = "ME_LIMITER"
+type = "ratelimit"
+namespace_id = "1003"
+simple = { limit = 20000, period = 60 }
+
+[[unsafe.bindings]]
+name = "LIST_LIMITER"
+type = "ratelimit"
+namespace_id = "1004"
+simple = { limit = 3000, period = 60 }
+
+[[unsafe.bindings]]
+name = "DASHBOARD_LIMITER"
+type = "ratelimit"
+namespace_id = "1005"
+simple = { limit = 2000, period = 60 }

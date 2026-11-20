@@ -195,21 +195,30 @@ async function run1() {
 
 async function run2() {
   say('');
-  say('## Run 2 — production rate limits (60/min for /v1/me*, 10/min for sign-in)');
+  say('## Run 2 — production rate limits (240/min per address for /v1/me*, 30/min sign-in per address, 30/min list and 10/min dashboard per person, 60/min writes per person) and the daily dashboard budget');
   const [a, b, c] = await seedUsers(3, 'rl');
   const first = [];
-  for (let i = 0; i < 70; i++) first.push(await call(a, 'GET', '/v1/me/progress'));
+  for (let i = 0; i < 40; i++) first.push(await call(a, 'GET', '/v1/me/progress'));
   const limited = first.filter((r) => r.status === 429);
-  say(`- one address, 70 rapid reads: ${first.filter((r) => r.status === 200).length}×200, ${limited.length}×429`);
-  check(first.filter((r) => r.status === 200).length === 60 && limited.length === 10, 'reads are limited to 60 per minute per address');
+  say(`- one person, 40 rapid progress-list reads: ${first.filter((r) => r.status === 200).length}×200, ${limited.length}×429`);
+  check(first.filter((r) => r.status === 200).length === 30 && limited.length === 10, 'the progress list is limited to 30 per minute per person');
   check(limited.every((r) => Number(r.headers.get('retry-after')) >= 1), 'every 429 carries Retry-After');
   check((await call(b, 'GET', '/v1/me/progress')).status === 200, 'a visitor on a different address is not affected');
   const sameAddress = await call(c, 'GET', '/v1/me/progress', undefined, a.ip);
-  say(`- a different person behind the SAME address while it is limited: ${sameAddress.status}`);
-  check(sameAddress.status === 429, 'people behind one shared address share the limit (documented behaviour, see remaining risks)');
-  const refused = await call(a, 'PUT', '/v1/me/progress', { type: 'ai', id: 1, status: 'done', baseRev: 0, opId: 'op-limited-1' });
-  check(refused.status === 429, 'a write from the limited address is refused');
-  check(Number((await sql('users', `SELECT COUNT(*) AS n FROM user_progress WHERE user_id = ${a.id}`))[0].n) === 0, 'the refused write left no row behind');
+  say(`- a different person behind the SAME address while the first person is rate limited: ${sameAddress.status}`);
+  check(sameAddress.status === 200, 'a per-person limit does not throttle someone else on the same address');
+  const room = await seedUsers(8, 'room');
+  const classroom = [];
+  for (let view = 0; view < 6; view++) for (const u of room) for (const p of ['/v1/me', '/v1/me/progress', '/v1/me/companies']) classroom.push(await call(u, 'GET', p, undefined, '10.50.0.1'));
+  say(`- 8 people behind ONE address, 6 page views each (${classroom.length} requests in one minute): ${tally(classroom)}`);
+  check(classroom.every((r) => r.status === 200), 'eight people sharing one address can use the site without being throttled');
+  const flood = [];
+  for (let i = 0; i < 260; i++) flood.push(await call(room[0], 'GET', '/v1/me', undefined, '10.50.0.2'));
+  say(`- one address flooding /v1/me with 260 requests: ${tally(flood)}`);
+  check(flood.filter((r) => r.status === 200).length === 240, 'the per-address guard allows 240 signed-in requests per minute');
+  const write = await call(a, 'PUT', '/v1/me/progress', { type: 'ai', id: 1, status: 'done', baseRev: 0, opId: 'op-limited-1' });
+  check(write.status === 200, 'writes use their own per-person limit and are not blocked by the list limit');
+  check(write.headers.get('cache-control') === 'private, no-store', 'write responses are private and uncacheable');
 
   // The per-person write limit holds even when the person's address keeps changing (phone moving between networks).
   const [mover] = await seedUsers(1, 'mv');
@@ -218,11 +227,38 @@ async function run2() {
   say(`- one person writing from 70 different addresses: ${tally(moves)}`);
   check(moves.filter((r) => r.status === 429).length === 10 && moves.filter((r) => r.status === 200).length === 60, 'writes are limited to 60 per minute per person, whatever the address');
 
+  // The dashboard: the per-person rate limit, then the daily read budget (the shared-D1 protection).
+  const [heavyUser] = await seedUsers(1, 'hv');
+  const everything = await sql('content', `SELECT category, id FROM resources WHERE category IN ('leetcode','ai','hld','system-design') AND source_id IN (SELECT id FROM sources WHERE display_mode IN ('full','link'))`);
+  await sql('users', `INSERT INTO user_progress (user_id, question_type, question_id, status, rev, last_op, updated_at) SELECT ?, CASE json_extract(value,'$[0]') WHEN 'leetcode' THEN 'company_dsa' WHEN 'ai' THEN 'ai' ELSE 'system_design' END, json_extract(value,'$[1]'), 'done', 1, 'seed', ? FROM json_each(?)`, [heavyUser.id, Date.now(), JSON.stringify(everything.map((q) => [q.category, Number(q.id)]))]);
+  await costs(true);
+  const views = [];
+  for (let i = 0; i < 60; i++) views.push(await call(heavyUser, 'GET', '/v1/me/dashboard'));
+  const spent = await costs();
+  const okViews = views.filter((r) => r.status === 200).length;
+  const [budgetRow] = await sql('users', `SELECT rows_read FROM dashboard_budget WHERE user_id = ${heavyUser.id}`);
+  say(`- one heavy account asking for the dashboard 60 times: ${tally(views)}; charged ${budgetRow?.rows_read} rows today; D1 cost counters ${JSON.stringify(spent).slice(0, 200)}`);
+  check(okViews >= 1 && okViews <= 10, `a heavy account gets at most 10 dashboard views in a minute (got ${okViews})`);
+  check(views.every((r) => r.status === 200 || r.status === 429), 'refused dashboard views are 429, never 5xx');
+  check(views.every((r) => r.headers.get('cache-control') === 'private, no-store' && r.headers.get('netlify-cdn-cache-control') === 'no-store'), 'every dashboard answer, refusals included, is private and uncacheable');
+  check(Number(budgetRow?.rows_read ?? 0) > 0, 'the dashboard budget recorded what the views read');
+  await sql('users', `UPDATE dashboard_budget SET rows_read = 499000 WHERE user_id = ${heavyUser.id}`);
+  await new Promise((r) => setTimeout(r, 61_000));   // the per-minute limit starts again; the daily budget does not
+  const afterCap = await call(heavyUser, 'GET', '/v1/me/dashboard');
+  say(`- the same account with 499,000 of its 500,000 daily rows used: ${afterCap.status} ${afterCap.json?.error?.code ?? ''}`);
+  check(afterCap.status === 429 && afterCap.json?.error?.code === 'dashboard_budget', 'once the daily budget is used up the dashboard answers 429 dashboard_budget');
+  check(Number(afterCap.headers.get('retry-after')) > 0, 'the budget refusal says when to come back');
+  check((await call(room[1], 'GET', '/v1/me/dashboard')).status === 200, 'another account can still open its dashboard');
+  check((await call(heavyUser, 'GET', '/v1/me/progress')).status === 200, 'the progress list and syncing still work for an account whose dashboard budget is used up');
+
   const auth = [];
   for (let i = 0; i < 14; i++) auth.push(await fetch(`${BASE}/v1/auth/google?next=%2F`, { headers: { 'x-api-key': KEY, 'x-client-ip': '10.9.9.9' }, redirect: 'manual' }));
   const signIn = auth.filter((r) => r.status === 302).length;
   say(`- 14 sign-in starts from one address: ${signIn}×302, ${auth.filter((r) => r.status === 429).length}×429`);
-  check(signIn === 10, 'sign-in starts are limited to 10 per minute per address');
+  check(signIn === 14, 'a shared address can start 14 sign-ins in a minute (the limit is 30 including callbacks)');
+  const more = [];
+  for (let i = 0; i < 20; i++) more.push(await fetch(`${BASE}/v1/auth/google?next=%2F`, { headers: { 'x-api-key': KEY, 'x-client-ip': '10.9.9.9' }, redirect: 'manual' }));
+  check(more.filter((r) => r.status === 429).length === 4, 'sign-in endpoints stop at 30 per minute per address');
   const other = await fetch(`${BASE}/v1/auth/google?next=%2F`, { headers: { 'x-api-key': KEY, 'x-client-ip': '10.9.9.10' }, redirect: 'manual' });
   check(other.status === 302, 'another address can still start sign-in');
 }
