@@ -111,3 +111,36 @@ describe('expired sessions stop authenticating immediately, with no cleanup invo
     expect(s.count('sessions')).toBe(1); // never purged, still rejected
   });
 });
+
+describe('operator files for sessions', () => {
+  const sqlOf = (file: string) => readFileSync(new URL(`../ops/${file}`, import.meta.url), 'utf8').replace(/^--.*$/gm, '').trim();
+  const twoPeople = () => {
+    const s = setup();
+    s.users.raw.prepare('INSERT INTO users (public_ref, google_sub, created_at) VALUES (?, ?, ?)').run('r2', 'sub-2', NOW);
+    s.addSessions(2, NOW + HOUR, 'one');
+    s.users.raw.prepare('INSERT INTO sessions (id_hash, user_id, created_at, last_seen_at, expires_at) VALUES (?, 2, ?, ?, ?)').run('two0', NOW, NOW, NOW + HOUR);
+    return s;
+  };
+
+  it('sessions-status.sql reports what is waiting for the purge', () => {
+    const s = twoPeople();
+    s.users.raw.prepare("UPDATE sessions SET expires_at = 1 WHERE id_hash = 'one0'").run();
+    expect(s.users.raw.prepare(sqlOf('sessions-status.sql')).get()).toMatchObject({ sessions: 3, waiting_for_purge: 1, people_signed_in: 2 });
+  });
+
+  it('revoke-sessions.sql signs out one person only and keeps their data', () => {
+    const s = twoPeople();
+    s.users.raw.prepare("INSERT INTO user_progress (user_id, question_type, question_id, status, rev, last_op, updated_at) VALUES (1, 'ai', 1, 'done', 1, 'opopop01', ?)").run(NOW);
+    s.users.raw.exec(sqlOf('revoke-sessions.sql').replace('REPLACE-WITH-REFERENCE', 'r'));
+    expect(s.count('sessions')).toBe(1);
+    expect((s.users.raw.prepare('SELECT user_id FROM sessions').get() as { user_id: number }).user_id).toBe(2);
+    expect(s.count('user_progress')).toBe(1);
+  });
+
+  it('revoke-all-sessions.sql signs everyone out and clears unfinished sign-ins, keeping accounts and progress', () => {
+    const s = twoPeople();
+    s.users.raw.prepare("INSERT INTO oauth_attempts (state_hash, nonce, code_verifier, next_path, intent, created_at, expires_at) VALUES ('a','n','v','/','login',?,?)").run(NOW, NOW + 600_000);
+    s.users.raw.exec(sqlOf('revoke-all-sessions.sql'));
+    expect([s.count('sessions'), s.count('oauth_attempts'), s.count('users')]).toEqual([0, 0, 2]);
+  });
+});
