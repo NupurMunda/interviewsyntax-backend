@@ -12,6 +12,9 @@ export interface AuthEnv {
   DB: unknown;
   RATE_LIMITER: RateLimitBinding;
   AUTH_LIMITER?: RateLimitBinding;
+  ME_LIMITER?: RateLimitBinding;
+  LIST_LIMITER?: RateLimitBinding;
+  DASHBOARD_LIMITER?: RateLimitBinding;
   API_KEY?: string;
   [secret: string]: unknown;
 }
@@ -34,6 +37,11 @@ function build(env: AuthEnv): Built {
         rateLimiter: workersRateLimiter(env.RATE_LIMITER),
         // Sign-in is rate limited harder than reads when its own binding exists.
         strictLimiter: env.AUTH_LIMITER ? workersRateLimiter(env.AUTH_LIMITER) : undefined,
+        limiters: {
+          reads: env.ME_LIMITER ? workersRateLimiter(env.ME_LIMITER) : undefined,
+          list: env.LIST_LIMITER ? workersRateLimiter(env.LIST_LIMITER) : undefined,
+          dashboard: env.DASHBOARD_LIMITER ? workersRateLimiter(env.DASHBOARD_LIMITER) : undefined,
+        },
         apiKey: env.API_KEY,
         clientIp: (c: Context) => c.req.header('cf-connecting-ip') ?? 'unknown',
         google: { fetch: (...args) => fetch(...args), now: Date.now },

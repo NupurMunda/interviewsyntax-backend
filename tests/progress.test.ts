@@ -12,7 +12,7 @@ import { memoryRateLimiter, type RateLimiter } from '../src/rate-limit';
 import { DERIVED_TABLES_SQL } from '../src/store/queries';
 import { sqliteStore } from '../src/store/sqlite';
 import { StoreUnavailableError } from '../src/store/types';
-import { pruneTombstones, resetDashboardMemo, TOMBSTONE_MS } from '../src/user/queries';
+import { CONTENT_TOTALS_DDL, CONTENT_TOTALS_FILL, pruneTombstones, resetDashboardMemo, TOMBSTONE_MS } from '../src/user/queries';
 import { DELETE_PHRASE } from '../src/user/routes';
 
 const sql = (p: string) => readFileSync(new URL(`../migrations/${p}`, import.meta.url), 'utf8');
@@ -42,6 +42,7 @@ function setup(o: { content?: string; env?: Record<string, string>; limiter?: Ra
   const content = counted(sqliteDb(contentFile));
   content.raw.exec(sql('content/0001_deletion_ledger.sql'));
   content.raw.exec(DERIVED_TABLES_SQL); // company_stats is a per-connection temp table, as in the local adapter
+  content.raw.exec(`${CONTENT_TOTALS_DDL}; ${CONTENT_TOTALS_FILL};`); // a loaded database has the precomputed totals (the export adds them)
   const users = counted(sqliteDb(join(d, 'u.db')));
   users.raw.exec(sql('users/0001_users.sql'));
   const cfg = authConfigFromEnv({ ...ENV, ...o.env });
@@ -345,7 +346,7 @@ describe('dashboard', () => {
     const e = setup(); const p = await person(e);
     await put(e, p, 3, 'done', 0);
     e.users.calls = 0; e.content.calls = 0; await call(e, 'GET', '/dashboard', p);
-    expect([e.users.calls <= 3, e.content.calls <= 3]).toEqual([true, true]); // session lookup + one batch; two content calls + first-time totals
+    expect([e.users.calls <= 4, e.content.calls <= 3]).toEqual([true, true]); // users: session lookup, one batch, two budget reservations; content: two calls + first-time totals
     e.users.calls = 0; e.content.calls = 0; await call(e, 'GET', '/dashboard', p);
     expect(e.content.calls).toBeLessThanOrEqual(2); // totals now come from memory
   });
@@ -404,7 +405,7 @@ describe('large dashboards', () => {
     expect(d.companies).toHaveLength(400);
     for (const c of d.companies) { const x = expectCo.get(Number(c.slug.slice(3)))!; expect([c.dsa.done, c.hld.done, c.ai.done]).toEqual([x.dsa, x.hld, x.ai]); }
     // Limits: calls to each database, bound parameters per statement (D1 allows 100) and parameter size (D1 allows 2 MB).
-    expect(e.users.calls).toBeLessThanOrEqual(3);
+    expect(e.users.calls).toBeLessThanOrEqual(4); // session lookup, one batch, two budget reservations
     expect(e.content.calls).toBeLessThanOrEqual(4);
     for (const s of e.content.log) {
       expect(s.params.length).toBeLessThanOrEqual(100);

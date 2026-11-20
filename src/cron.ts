@@ -2,6 +2,7 @@ import { d1Db, type D1Binding } from './db';
 import { reconcile, logEvent } from './deletion';
 import { pruneTombstones } from './user/queries';
 import { purgeExpired } from './auth/session';
+import { pruneBudget } from './user/budget';
 import { ledgerKeysFromEnv } from './ledger';
 import type { AnalyticsBinding } from './traffic';
 
@@ -18,7 +19,8 @@ export async function scheduled(env: CronEnv, now: () => number = Date.now) {
   if (env.AUTH_ENABLED !== 'true' || !env.USERS_DB) return;
   // Independent of the deletion work below: a failure in either never skips the other.
   try {
-    logEvent('expired_purged', { ...(await purgeExpired(d1Db(env.USERS_DB), now())) });
+    const users = d1Db(env.USERS_DB);
+    logEvent('expired_purged', { ...(await purgeExpired(users, now())), budgetDays: await pruneBudget(users, now()) });
   } catch {
     logEvent('purge_failed');
     try { env.TRAFFIC?.writeDataPoint({ indexes: ['deletion'], blobs: ['alert', 'purge_failed', '', '', '', ''], doubles: [0, 0] }); } catch { /* never fails the cron */ }

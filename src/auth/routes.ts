@@ -19,6 +19,12 @@ export interface AuthDeps {
   // Ordinary limit, used by /v1/me (called on page views). The sign-in endpoints use strictLimiter when there is one.
   rateLimiter: RateLimiter;
   strictLimiter?: RateLimiter;
+  // Optional dedicated limits (each its own binding in wrangler.toml); every one falls back as described at its use.
+  limiters?: {
+    reads?: RateLimiter;      // per address, for every /v1/me* request: a flood guard sized for people sharing one address
+    list?: RateLimiter;       // per person, GET /v1/me/progress
+    dashboard?: RateLimiter;  // per person, GET /v1/me/dashboard
+  };
   apiKey?: string;
   clientIp(c: Context): string;
   google: GoogleDeps;
@@ -75,7 +81,8 @@ export function createAuthApp(deps: AuthDeps) {
     }
     const ip = deps.apiKey ? (c.req.header('x-client-ip') ?? deps.clientIp(c)) : deps.clientIp(c);
     const strict = c.req.path !== '/v1/me' && !c.req.path.startsWith('/v1/me/');
-    const { allowed, retryAfter } = await (strict ? deps.strictLimiter ?? deps.rateLimiter : deps.rateLimiter).check(`${strict ? 'auth' : 'me'}:${ip}`);
+    const limiter = strict ? deps.strictLimiter ?? deps.rateLimiter : deps.limiters?.reads ?? deps.rateLimiter;
+    const { allowed, retryAfter } = await limiter.check(`${strict ? 'auth' : 'me'}:${ip}`);
     if (!allowed) {
       c.header('Retry-After', String(retryAfter));
       return c.json({ error: { code: 'rate_limited', message: 'too many requests' } }, 429);
@@ -224,6 +231,9 @@ export function createAuthApp(deps: AuthDeps) {
 
   registerUserRoutes(app, {
     cfg, users, content: deps.content, rateLimiter: deps.rateLimiter, now, ctx, sameOrigin,
+    // Without their own bindings: the list uses the ordinary limit; the dashboard uses the strict (sign-in) limit, the safer default.
+    listLimiter: deps.limiters?.list ?? deps.rateLimiter,
+    dashboardLimiter: deps.limiters?.dashboard ?? deps.strictLimiter ?? deps.rateLimiter,
     clearSession: (c) => clear(c, cfg.cookies.session),
     async authed(c) {
       const { session, token } = await currentSession(c);

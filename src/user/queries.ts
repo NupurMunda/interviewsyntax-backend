@@ -91,11 +91,21 @@ let totalsMemo: { at: number; value: Record<QuestionType, number> } | undefined;
 const TOTALS_TTL_MS = 5 * 60_000;
 export const resetDashboardMemo = () => { totalsMemo = undefined; };
 
+// The number of visible questions per category, counted ONCE when the content is loaded (scripts/export-d1.mjs appends
+// CONTENT_TOTALS_FILL to the import, so D1 counts the rows it has just been given and the totals cannot differ from them).
+// Reading them is four rows instead of a scan of every question. A database loaded before this existed has no such table:
+// then the same count is made live, exactly as before. ops/refresh-content-totals.sql redoes the count after any hand edit.
+export const CONTENT_TOTALS_DDL = 'CREATE TABLE content_totals (category TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID';
+const COUNT_VISIBLE = `SELECT r.category AS category, COUNT(*) AS n FROM resources r JOIN sources s ON s.id = r.source_id
+     WHERE ${VISIBLE} AND r.category IN (${list(Object.values(TYPE_CATEGORIES).flat())}) GROUP BY r.category`;
+export const CONTENT_TOTALS_FILL = `INSERT INTO content_totals (category, n) ${COUNT_VISIBLE}`;
+export const CONTENT_TOTALS_REFRESH = `DELETE FROM content_totals;
+${CONTENT_TOTALS_FILL};`;
+
 async function contentTotals(content: Db, now: number): Promise<Record<QuestionType, number>> {
   if (totalsMemo && now - totalsMemo.at < TOTALS_TTL_MS) return totalsMemo.value;
-  const rows = await content.run(
-    `SELECT r.category AS category, COUNT(*) AS n FROM resources r JOIN sources s ON s.id = r.source_id
-     WHERE ${VISIBLE} AND r.category IN (${list(Object.values(TYPE_CATEGORIES).flat())}) GROUP BY r.category`, []);
+  let rows = await content.run('SELECT category, n FROM content_totals', []).catch(() => []);
+  if (!rows.length) rows = await content.run(COUNT_VISIBLE, []);
   const by = Object.fromEntries(rows.map((r) => [String(r.category), Number(r.n)]));
   const sum = (cats: string[]) => cats.reduce((a, c) => a + (by[c] ?? 0), 0);
   const value = { company_dsa: sum(TYPE_CATEGORIES.company_dsa), ai: sum(TYPE_CATEGORIES.ai), system_design: sum(TYPE_CATEGORIES.system_design) };
@@ -106,11 +116,13 @@ async function contentTotals(content: Db, now: number): Promise<Record<QuestionT
 // The signed-in person's progress is read from the users database, then joined to the content database by passing the
 // ids as ONE JSON parameter (D1 allows 100 bound parameters, not thousands). Orphans (ids that no longer resolve to a
 // visible question of the right kind) are kept in storage but never counted.
-export async function dashboard(users: Db, content: Db, userId: number, now: number): Promise<Dashboard> {
+// `beforeContent` runs once the person's own rows are known and before the expensive content queries (it may throw to stop).
+export async function dashboard(users: Db, content: Db, userId: number, now: number, beforeContent?: (marked: number) => Promise<void>): Promise<Dashboard> {
   const [progressRows, companyRows] = await users.batch([
     { sql: `SELECT question_type, question_id, status, updated_at FROM user_progress WHERE user_id = ? AND status IN ('done', 'revisit')`, params: [userId] },
     { sql: 'SELECT company_slug, tracked, updated_at FROM user_companies WHERE user_id = ?', params: [userId] },
   ]);
+  await beforeContent?.(progressRows.length);
   const items = JSON.stringify(progressRows.map((r) => [Number(r.question_id), TYPE_CODE[r.question_type as QuestionType], r.status === 'done' ? 1 : 2, Number(r.updated_at)]));
   const IT = `WITH it AS (SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS t, json_extract(value, '$[2]') AS s, json_extract(value, '$[3]') AS u FROM json_each(?))`;
 

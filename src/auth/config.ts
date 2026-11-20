@@ -10,6 +10,9 @@ export interface AuthConfig {
   reauthMaxAgeMinutes: number;
   // Self-service account deletion. Off until a real Google test shows auth_time is returned (docs/PRODUCTION-VERIFICATION.md).
   selfServiceDelete: boolean;
+  // Daily D1 rows the dashboard may read: per person, and for the whole service (src/user/budget.ts).
+  dashboardUserDailyRows: number;
+  dashboardGlobalDailyRows: number;
   secureCookies: boolean;
   cookies: { session: string; oauth: string };
 }
@@ -46,6 +49,8 @@ export function authConfigFromEnv(env: Record<string, string | undefined>): Auth
     sessionAbsoluteDays,
     reauthMaxAgeMinutes: number(env, 'REAUTH_MAX_AGE_MINUTES', 10, 1, 60),
     selfServiceDelete: env.SELF_SERVICE_DELETE === 'true',
+    dashboardUserDailyRows: number(env, 'DASHBOARD_USER_DAILY_ROWS', 500_000, 1_000, 1_000_000_000),
+    dashboardGlobalDailyRows: number(env, 'DASHBOARD_GLOBAL_DAILY_ROWS', 1_500_000, 1_000, 1_000_000_000),
     secureCookies,
     // The __Host- prefix forces Secure, Path=/ and no Domain. Plain http localhost cannot use it.
     cookies: secureCookies ? { session: '__Host-sid', oauth: '__Host-oauth' } : { session: 'sid', oauth: 'oauth' },

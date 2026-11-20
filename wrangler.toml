@@ -21,11 +21,34 @@ type = "ratelimit"
 namespace_id = "1001"
 simple = { limit = 60, period = 60 }
 
-# Sign-in endpoints get a stricter limit than reads. Falls back to RATE_LIMITER if absent.
+# Sign-in start/callback/logout: per address. A failed or stolen-cookie attempt is cheap to refuse, but each real sign-in is a
+# few requests, so a shared address (a classroom, an office) needs room: 30/min is ~15 sign-ins. Falls back to RATE_LIMITER if absent.
 [[unsafe.bindings]]
 name = "AUTH_LIMITER"
 type = "ratelimit"
 namespace_id = "1002"
+simple = { limit = 30, period = 60 }
+
+# Signed-in reads (/v1/me*): per ADDRESS, a flood guard only. Sized for many people behind one address. Falls back to RATE_LIMITER.
+[[unsafe.bindings]]
+name = "ME_LIMITER"
+type = "ratelimit"
+namespace_id = "1003"
+simple = { limit = 240, period = 60 }
+
+# GET /v1/me/progress: per PERSON. Falls back to RATE_LIMITER.
+[[unsafe.bindings]]
+name = "LIST_LIMITER"
+type = "ratelimit"
+namespace_id = "1004"
+simple = { limit = 30, period = 60 }
+
+# GET /v1/me/dashboard: per PERSON (the expensive request; the daily read budget in the users database is the hard stop).
+# Falls back to AUTH_LIMITER.
+[[unsafe.bindings]]
+name = "DASHBOARD_LIMITER"
+type = "ratelimit"
+namespace_id = "1005"
 simple = { limit = 10, period = 60 }
 
 [[analytics_engine_datasets]]

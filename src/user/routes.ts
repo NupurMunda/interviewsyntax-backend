@@ -6,6 +6,7 @@ import type { Db } from '../db';
 import { deleteAccount, logEvent, type Ctx } from '../deletion';
 import type { RateLimiter } from '../rate-limit';
 import { StoreUnavailableError } from '../store/types';
+import { BudgetExceeded, correct, estimateDashboardRows, reserveDashboard, type Reservation } from './budget';
 import { companyExists, dashboard, listCompanies, listProgress, questionExists, QUESTION_TYPES, writeCompany, writeProgress } from './queries';
 
 export interface UserRouteHelpers {
@@ -13,6 +14,8 @@ export interface UserRouteHelpers {
   users: Db;
   content: Db;
   rateLimiter: RateLimiter;
+  listLimiter: RateLimiter;       // per person: GET /v1/me/progress
+  dashboardLimiter: RateLimiter;  // per person: GET /v1/me/dashboard
   now: () => number;
   ctx: () => Ctx;
   // The signed-in session, or the response to send instead (401 with a cleared cookie when the cookie is bad).
@@ -65,6 +68,8 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
   app.get('/v1/me/progress', guarded(async (c) => {
     const session = await h.authed(c);
     if (session instanceof Response) return session;
+    const { allowed, retryAfter } = await h.listLimiter.check(`l:${session.userId}`);
+    if (!allowed) { c.header('Retry-After', String(retryAfter)); return error(c, 429, 'rate_limited', 'too many requests, slow down'); }
     return c.json({ data: { items: await listProgress(h.users, session.userId) } });
   }));
 
@@ -98,7 +103,33 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
   app.get('/v1/me/dashboard', guarded(async (c) => {
     const session = await h.authed(c);
     if (session instanceof Response) return session;
-    return c.json({ data: await dashboard(h.users, h.content, session.userId, h.now()) });
+    const limit = await h.dashboardLimiter.check(`d:${session.userId}`);
+    if (!limit.allowed) { c.header('Retry-After', String(limit.retryAfter)); return error(c, 429, 'rate_limited', 'too many dashboard views, wait a moment'); }
+
+    // The dashboard is the expensive request, so it is charged against a daily read budget (src/user/budget.ts): an estimate is
+    // reserved once the person's rows are known, then corrected to the rows D1 reports it really read.
+    let measured: number | undefined;
+    const report = (rows: number) => { measured = (measured ?? 0) + rows; };
+    const users = h.users.metered?.(report) ?? h.users;
+    const content = h.content.metered?.(report) ?? h.content;
+    let reservation: Reservation | undefined;
+    try {
+      const data = await dashboard(users, content, session.userId, h.now(), async (marked) => {
+        reservation = await reserveDashboard(h.users, session.userId, h.now(), estimateDashboardRows(marked), { user: h.cfg.dashboardUserDailyRows, service: h.cfg.dashboardGlobalDailyRows });
+      });
+      if (reservation) await correct(h.users, reservation, measured ?? reservation.estimate).catch(() => undefined);
+      return c.json({ data });
+    } catch (e) {
+      if (reservation) await correct(h.users, reservation, measured ?? 0).catch(() => undefined);
+      if (e instanceof BudgetExceeded) {
+        logEvent('dashboard_budget', { scope: e.scope });
+        c.header('Retry-After', String(e.retryAfterS));
+        return error(c, 429, 'dashboard_budget', e.scope === 'user'
+          ? 'You have used your dashboard allowance for today. It resets at midnight UTC; your progress is safe.'
+          : 'The dashboard is very busy today. Please try again tomorrow; your progress is safe.');
+      }
+      throw e;
+    }
   }));
 
   // Account deletion. Off until real Google testing shows auth_time works (SELF_SERVICE_DELETE), because it needs a

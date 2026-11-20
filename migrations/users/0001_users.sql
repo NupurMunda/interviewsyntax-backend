@@ -75,3 +75,13 @@ CREATE TABLE deletion_ledger (
 ) WITHOUT ROWID;
 CREATE INDEX idx_ledger_expires ON deletion_ledger(expires_at);
 CREATE INDEX idx_ledger_pending ON deletion_ledger(status) WHERE status = 'pending';
+
+-- Daily read budget for the dashboard, the one expensive request (src/user/budget.ts). One row per person per UTC day,
+-- plus user_id 0 for the whole service, so one account (or all of them together) cannot use up the shared D1 allowance.
+-- No foreign key on purpose: it must not cascade away or block anything, and the cron prunes old days.
+CREATE TABLE dashboard_budget (
+  day INTEGER NOT NULL,                 -- UTC day number (milliseconds since 1970 / 86,400,000)
+  user_id INTEGER NOT NULL,             -- 0 = the whole service
+  rows_read INTEGER NOT NULL CHECK (rows_read >= 0),
+  PRIMARY KEY (day, user_id)
+) WITHOUT ROWID;
