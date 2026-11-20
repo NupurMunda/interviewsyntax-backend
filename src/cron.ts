@@ -1,0 +1,29 @@
+import { d1Db, type D1Binding } from './db';
+import { reconcile, logEvent } from './deletion';
+import { ledgerKeysFromEnv } from './ledger';
+import type { AnalyticsBinding } from './traffic';
+
+export interface CronEnv {
+  DB: D1Binding;
+  USERS_DB?: D1Binding;
+  AUTH_ENABLED?: string;
+  TRAFFIC?: AnalyticsBinding;
+  [secret: string]: unknown;
+}
+
+// Scheduled every 15 minutes (wrangler.toml). Does nothing until auth is enabled and the users database is bound.
+export async function scheduled(env: CronEnv, now: () => number = Date.now) {
+  if (env.AUTH_ENABLED !== 'true' || !env.USERS_DB) return;
+  try {
+    const keys = ledgerKeysFromEnv(env as Record<string, string | undefined>);
+    const summary = await reconcile({ users: d1Db(env.USERS_DB), content: d1Db(env.DB), keys, now });
+    logEvent('reconcile', { ...summary });
+    // Repeats on every run while anything is stuck or old, so an unresolved deletion cannot go unnoticed.
+    if (summary.stuck || summary.oldestPendingMinutes > 15) {
+      try { env.TRAFFIC?.writeDataPoint({ indexes: ['deletion'], blobs: ['alert', 'deletion_incomplete', '', '', '', ''], doubles: [summary.stuck, summary.oldestPendingMinutes] }); } catch { /* never fails the cron */ }
+    }
+  } catch {
+    logEvent('reconcile_failed');
+    try { env.TRAFFIC?.writeDataPoint({ indexes: ['deletion'], blobs: ['alert', 'reconcile_failed', '', '', '', ''], doubles: [0, 0] }); } catch { /* never fails the cron */ }
+  }
+}

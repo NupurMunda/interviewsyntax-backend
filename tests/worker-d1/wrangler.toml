@@ -1,0 +1,20 @@
+# Test-only Worker for scripts/worker-d1-check.mjs. Local mode only: the ids are placeholders and nothing here
+# can reach a Cloudflare account. Fake ledger keys.
+name = "worker-d1-test"
+main = "worker.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+AUTH_ENABLED = "true"
+LEDGER_KEY_V1 = "test-only-key-0123456789-0123456789-abcdef"
+LEDGER_KEY_CURRENT = "1"
+
+[[d1_databases]]
+binding = "USERS_DB"
+database_name = "local-users"
+database_id = "00000000-0000-0000-0000-000000000001"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "local-content"
+database_id = "00000000-0000-0000-0000-000000000002"

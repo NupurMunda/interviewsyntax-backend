@@ -24,3 +24,13 @@ simple = { limit = 60, period = 60 }
 [[analytics_engine_datasets]]
 binding = "TRAFFIC"
 dataset = "interviewsyntax_traffic"
+
+# Users database for sign-in and progress (not created yet; fill in the id after `wrangler d1 create interviewsyntax-users`).
+# [[d1_databases]]
+# binding = "USERS_DB"
+# database_name = "interviewsyntax-users"
+# database_id = "<fill in>"
+# migrations_dir = "migrations/users"
+
+[triggers]
+crons = ["*/15 * * * *"]

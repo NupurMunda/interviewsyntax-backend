@@ -8,6 +8,8 @@
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
     "test": "vitest run",
+    "test:d1-local": "node scripts/d1-local-check.mjs",
+    "test:worker-d1": "node scripts/worker-d1-check.mjs",
     "export:d1": "tsx scripts/export-d1.mjs",
     "dashboard": "tsx scripts/dashboard.mjs",
     "usage": "wrangler d1 insights roundwise-db --timePeriod 1d --sort-type sum --sort-by reads --limit 10",
@@ -22,6 +24,7 @@
     "@types/node": "^22.10.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "vitest": "^2.1.8"
+    "vitest": "^2.1.8",
+    "wrangler": "4.165.0"
   }
 }

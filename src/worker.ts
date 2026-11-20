@@ -2,6 +2,7 @@ import { createApp } from './app';
 import { workersRateLimiter, type RateLimitBinding } from './rate-limit';
 import { analyticsSink, type AnalyticsBinding } from './traffic';
 import { d1Store, type D1Like } from './store/d1';
+import { scheduled, type CronEnv } from './cron';
 
 interface Env {
   DB: D1Like;
@@ -12,6 +13,7 @@ interface Env {
   ADMIN_PASSWORD?: string;
   CF_ANALYTICS_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
+  AUTH_ENABLED?: string;
 }
 
 let app: ReturnType<typeof createApp> | undefined;
@@ -29,5 +31,8 @@ export default {
       clientIp: (c) => c.req.header('cf-connecting-ip') ?? 'unknown',
     });
     return app.fetch(request, env, ctx as never);
+  },
+  async scheduled(_event: unknown, env: Env) {
+    await scheduled(env as unknown as CronEnv);
   },
 };
