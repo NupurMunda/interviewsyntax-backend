@@ -64,7 +64,7 @@ if (!staticOnly) {
     [backend, 'backend', 'npm test', 'unit and API tests (vitest)'],
     [backend, 'backend', 'npm run test:d1-local', 'real D1 engine (local): migrations and queries'],
     [backend, 'backend', 'npm run test:worker-d1', 'real Worker on local D1 under workerd'],
-    [frontend, 'frontend', 'node --test tests', 'frontend unit tests (proxy, sync, privacy, routing, preview checker)'],
+    [frontend, 'frontend', 'npm test', 'frontend unit tests (proxy, sync, privacy, routing, preview checker)'],
   ];
   for (const [cwd, area, command, name] of suites) {
     const r = run(cwd, command);
