@@ -11,8 +11,18 @@ The public site and public API are unchanged and need no sign-in. Everything bel
 | 3 | OAuth, sessions, CSRF, reauth | Done locally, tested with a stubbed Google (not real Google) |
 | 4 | Progress, companies, dashboard, `DELETE /me` (API only) | Done locally, tested on SQLite and the real local D1 engine |
 | 5 | Netlify `private.mjs` pass-through (`roundwise-frontend`) | Done locally, tested with a fake Worker (not a real Netlify runtime) |
-| 6 | Frontend and browser tests | Not started |
+| 6 | Frontend, sync module and browser tests (`roundwise-frontend`) | Done locally, tested in a real browser against the real `private.mjs` and a fake Worker (not the real Worker, not real Google) |
 | 7 | Load test, monitoring block, runbook, real-Google checklist | Not started |
+
+## What Phase 6 implements (frontend, `roundwise-frontend`; invisible until `AUTH_ENABLED` is on)
+- `js/account.js`: reads `/me` in the background (3 s limit; any failure leaves the page exactly as it is today), the sign-in dialog, the account menu (name, email, support reference, dashboard, privacy, sign out) and the progress selectors. Pages hand it a row and a callback; it adds nothing to a page unless sign-in is on.
+- `js/sync.js`: server-authoritative sync with no DOM. Every write carries the revision it was based on; a 409 adopts the server state, tells the person once and never resends. Offline writes queue with a stable `opId`. The browser copy is keyed by the account's public reference and erased at sign-out and deletion (other tabs follow). A refresh never overwrites a change that finished while it was in flight, and a failed first load retries the load.
+- Selectors on every list that has question ids: company coding problems, company AI and system-design questions, the AI and system-design prep lists and the question page. A company "Track" toggle. Not shown as "not started" while loading (disabled and `aria-busy`).
+- `/dashboard` (totals, followed companies, account deletion) and `/privacy`. The deletion section only offers deletion when `canDelete` is true; otherwise it explains operator-assisted deletion and shows the support reference.
+- Google's official sign-in button artwork (`img/google-signin-light.svg`, `-dark.svg`, unmodified from Google's published Sign in with Google assets), used at its fixed size.
+- Tests: `tests/sync.test.mjs` (27), `tests/privacy.test.mjs` (4), and Playwright (`npm run test:e2e`): behaviour, axe accessibility audits (light and dark, signed out and in, menu, dialog, dashboard, deletion step) and layout at 320 to 768 px. The browser tests run the real `private.mjs`; the Worker behind it is a fake that follows the revision rule, so Worker behaviour itself is covered only by this repo's tests.
+- **Known gap (privacy text is written to match):** expired session records (which hold name and email) are only deleted by bounded cleanup when someone signs in. They stop working at once, but with no sign-ins they can linger. A scheduled purge in the cron is proposed for Phase 7.
+- **Before sign-in is switched on:** the privacy page has a marked placeholder for the contact address (`tests/privacy.test.mjs` fails to be updated without it being noticed); sign-in stays off until the owner supplies a real address.
 
 ## What Phase 4 implements (API only; no frontend yet)
 - `src/user/queries.ts` (all SQL for signed-in data) and `src/user/routes.ts`. Routes, all under `/v1/me`, all private and `no-store`: `GET/PUT /progress`, `GET /companies`, `PUT /companies/:slug`, `GET /dashboard`, `DELETE /` (account deletion).
