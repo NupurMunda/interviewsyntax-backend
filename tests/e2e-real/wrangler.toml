@@ -1,0 +1,40 @@
+# Test-only configuration for the real-stack browser tests (scripts/e2e-real-backend.mjs). The Worker is the real
+# src/worker.ts; tests/e2e-real/worker.ts only adds a fake Google (by rewriting Google's URLs to a local provider) and
+# test controls. Local mode only: the ids are placeholders, every value below is a fake, nothing can reach a Cloudflare account.
+name = "e2e-real"
+main = "worker.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+AUTH_ENABLED = "true"
+SELF_SERVICE_DELETE = "true"            # test provider returns auth_time; real Google is unverified, so production keeps this off
+PUBLIC_ORIGIN = "http://127.0.0.1:8812"
+IDP_BASE = "http://127.0.0.1:8812/__idp"
+GOOGLE_CLIENT_ID = "e2e-client-id.apps.test"
+GOOGLE_CLIENT_SECRET = "e2e-client-secret"
+API_KEY = "e2e-real-proxy-key"
+ALLOWED_ORIGIN = "http://127.0.0.1:8812"
+LEDGER_KEY_V1 = "test-only-key-0123456789-0123456789-abcdef"
+LEDGER_KEY_CURRENT = "1"
+
+[[d1_databases]]
+binding = "USERS_DB"
+database_name = "local-users"
+database_id = "00000000-0000-0000-0000-000000000001"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "local-content"
+database_id = "00000000-0000-0000-0000-000000000002"
+
+[[unsafe.bindings]]
+name = "RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "1001"
+simple = { limit = 10000, period = 60 }   # raised for browser tests; rate limits are exercised with production values by scripts/load-test.mjs
+
+[[unsafe.bindings]]
+name = "AUTH_LIMITER"
+type = "ratelimit"
+namespace_id = "1002"
+simple = { limit = 1000, period = 60 }
