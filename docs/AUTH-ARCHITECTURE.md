@@ -10,7 +10,7 @@ The public site and public API are unchanged and need no sign-in. Everything bel
 | 2 | Users and ledger schema, DB interface, deletion machinery, cron, recovery tooling | Done locally, tested (see below) |
 | 3 | OAuth, sessions, CSRF, reauth | Done locally, tested with a stubbed Google (not real Google) |
 | 4 | Progress, companies, dashboard, `DELETE /me` (API only) | Done locally, tested on SQLite and the real local D1 engine |
-| 5 | Netlify `private.mjs` pass-through | Not started |
+| 5 | Netlify `private.mjs` pass-through (`roundwise-frontend`) | Done locally, tested with a fake Worker (not a real Netlify runtime) |
 | 6 | Frontend and browser tests | Not started |
 | 7 | Load test, monitoring block, runbook, real-Google checklist | Not started |
 
@@ -26,7 +26,7 @@ The public site and public API are unchanged and need no sign-in. Everything bel
 
 ## What Phase 3 implements (behind `AUTH_ENABLED="true"`, off by default)
 - `src/auth/config.ts` (settings, fail closed), `crypto.ts`, `google.ts` (authorization URL, code exchange, ID-token verification), `session.ts`, `routes.ts` (the endpoints), `index.ts` (Worker wiring). `src/worker.ts` sends `/v1/auth/*` and `/v1/me` to this app only when the flag is exactly `"true"`; every other path is the unchanged public app.
-- Endpoints: `GET /v1/auth/google?next=`, `GET /v1/auth/callback`, `POST /v1/auth/reauth`, `POST /v1/auth/logout`, `GET /v1/me`. Netlify forwarding (`/auth/*`, `/me` to these) is Phase 5, so nothing can reach them from the site yet.
+- Endpoints: `GET /v1/auth/google?next=`, `GET /v1/auth/callback`, `POST /v1/auth/reauth`, `POST /v1/auth/logout`, `GET /v1/me`. Netlify forwarding (`/auth/*`, `/me*`) is `roundwise-frontend/netlify/functions/private.mjs` (Phase 5), off unless the Netlify variable `AUTH_ENABLED` is `"true"`.
 - Settings (Worker secrets and vars): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PUBLIC_ORIGIN` (exact origin, https except localhost), `LEDGER_KEY_V<n>` and `LEDGER_KEY_CURRENT`, optional `SESSION_IDLE_DAYS` (14), `SESSION_ABSOLUTE_DAYS` (90), `REAUTH_MAX_AGE_MINUTES` (10). Missing or malformed values answer 503 on the auth routes only.
 - Tests: `tests/auth.test.ts` (46), `tests/worker-auth.test.ts` (3): stubbed Google with a generated RSA key. Real Google is not involved anywhere.
 
