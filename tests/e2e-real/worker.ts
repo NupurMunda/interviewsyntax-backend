@@ -1,9 +1,29 @@
 // Test entry for the real-stack browser tests. Everything the product does is the real src/worker.ts. This file only
 //  1. points the two Google URLs the Worker calls (token endpoint, signing keys) at a local test provider, and
-//  2. offers /__test/sql so tests can look at, and age, rows directly (for example to expire a session).
+//  2. offers /__test/sql so tests can look at, and age, rows directly (for example to expire a session), and
+//  3. counts D1 rows read/written and queries (GET/POST /__test/costs) so the load test can report what a request costs.
 // It exists only in this test configuration; the production entry is src/worker.ts.
 import real from '../../src/worker';
 import { d1Db, type D1Binding } from '../../src/db';
+
+type Meta = { rows_read?: number; rows_written?: number };
+const costs = { queries: 0, rowsRead: 0, rowsWritten: 0 };
+const counting = new WeakMap<object, D1Binding>();
+function counted(binding: D1Binding): D1Binding {
+  let wrapped = counting.get(binding);
+  if (!wrapped) {
+    wrapped = {
+      prepare: (sql) => binding.prepare(sql),
+      batch: async (statements) => {
+        const results = await binding.batch(statements) as { meta?: Meta }[];
+        for (const r of results) { costs.queries++; costs.rowsRead += r.meta?.rows_read ?? 0; costs.rowsWritten += r.meta?.rows_written ?? 0; }
+        return results as never;
+      },
+    };
+    counting.set(binding, wrapped);
+  }
+  return wrapped;
+}
 
 interface Env { IDP_BASE: string; USERS_DB: D1Binding; DB: D1Binding; [k: string]: unknown }
 
@@ -25,7 +45,12 @@ export default {
       const rows = await d1Db(db === 'users' ? env.USERS_DB : env.DB).run(sql, params ?? []);
       return Response.json({ rows });
     }
-    return (real as { fetch: (r: Request, e: unknown, c: unknown) => Response | Promise<Response> }).fetch(request, env, ctx);
+    if (url.pathname === '/__test/costs') {
+      const snapshot = { ...costs };
+      if (request.method === 'POST') Object.assign(costs, { queries: 0, rowsRead: 0, rowsWritten: 0 });
+      return Response.json(snapshot);
+    }
+    return (real as { fetch: (r: Request, e: unknown, c: unknown) => Response | Promise<Response> }).fetch(request, { ...env, USERS_DB: counted(env.USERS_DB), DB: counted(env.DB) }, ctx);
   },
-  scheduled: (real as { scheduled: (e: unknown, env: unknown) => Promise<void> }).scheduled,
+  scheduled: (event: unknown, env: Env) => (real as { scheduled: (e: unknown, env: unknown) => Promise<void> }).scheduled(event, { ...env, USERS_DB: counted(env.USERS_DB), DB: counted(env.DB) }),
 };

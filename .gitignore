@@ -11,3 +11,4 @@ out/
 .env.*
 !.env.example
 .env.dashboard
+tests/e2e-real/wrangler.production-limits.toml
