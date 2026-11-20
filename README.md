@@ -81,6 +81,10 @@ Setup, once:
 
 Reading it: route counts include only calls that reached the server. The CDN answers most repeat requests, so these numbers are the load the backend really carried. Company clicks are reported by the browser, so cached page views are included.
 
+## Sign-in and progress (local only, off by default)
+
+Built and tested locally, switched on only by `AUTH_ENABLED=true`; nothing is deployed. Start at [docs/AUTH-ARCHITECTURE.md](docs/AUTH-ARCHITECTURE.md). Commands: `npm test`, `npm run test:d1-local`, `npm run test:worker-d1` (real Worker on local D1), `npm run test:load` (local load test, [results](docs/LOAD-TEST-RESULTS.md)), `npm run release:check` (release-readiness gate; says NOT READY until the owner items in [docs/REAL-GOOGLE-CHECKLIST.md](docs/REAL-GOOGLE-CHECKLIST.md) and [docs/LAUNCH-CHECKLIST.md](docs/LAUNCH-CHECKLIST.md) are done). Running it: [docs/OPERATIONS.md](docs/OPERATIONS.md). The browser tests against this Worker live in the frontend repository (`npm run test:e2e:real`) and start it through `scripts/e2e-real-backend.mjs`.
+
 ## Layout
 
 `src/app.ts` routes · `src/store/queries.ts` the SQL, shared by both adapters · `src/store/sqlite.ts` and `src/store/d1.ts` thin adapters · `src/rate-limit.ts` · `src/server.ts` and `src/worker.ts` entries. The local adapter builds `company_stats` as a temp table, so the database file is never written.

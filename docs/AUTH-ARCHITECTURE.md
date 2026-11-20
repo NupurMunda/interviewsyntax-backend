@@ -1,6 +1,6 @@
 # Sign-in and progress: architecture and status
 
-The public site and public API are unchanged and need no sign-in. Everything below is additive and off until `AUTH_ENABLED=true`. Nothing in this document has been deployed, pushed or committed.
+The public site and public API are unchanged and need no sign-in. Everything below is additive and off until `AUTH_ENABLED=true`. Nothing in this document has been deployed or pushed; the work is committed locally only.
 
 ## Phase status
 
@@ -12,7 +12,15 @@ The public site and public API are unchanged and need no sign-in. Everything bel
 | 4 | Progress, companies, dashboard, `DELETE /me` (API only) | Done locally, tested on SQLite and the real local D1 engine |
 | 5 | Netlify `private.mjs` pass-through (`roundwise-frontend`) | Done locally, tested with a fake Worker (not a real Netlify runtime) |
 | 6 | Frontend, sync module and browser tests (`roundwise-frontend`) | Done locally, tested in a real browser against the real `private.mjs` and a fake Worker (not the real Worker, not real Google) |
-| 7 | Load test, monitoring block, runbook, real-Google checklist | Not started |
+| 7 | Real-Worker browser tests, scheduled session purge, load test, runbook, real-Google and launch checklists, release gate | Done locally (see below); the real-Google items are owner-run and open |
+
+## What Phase 7 implements
+- **Real-stack browser tests** (`roundwise-frontend`, `npm run test:e2e:real`): the real Worker (`src/worker.ts`) on local D1 under workerd, the real Netlify `api.mjs` and `private.mjs`, the real pages, and a local stand-in for Google that signs real RS256 tokens and checks state, nonce, PKCE and the client secret. The test Worker entry (`tests/e2e-real/worker.ts`) only rewrites Google's two URLs to the stand-in and offers SQL/cost test controls; production code is untouched. Covers the complete product journey (signed-out browsing, sign-in, tracking companies, Done/Revisit, dashboard checked against the database, browser restart with only the saved cookie, sign-out, continued browsing, signing back in), a second account on the same browser, cancelled and forged sign-ins, a two-device conflict, and an expired session with the real cron, on desktop and mobile. The launcher is `scripts/e2e-real-backend.mjs` and leaves no process behind.
+- **Scheduled purge** (`purgeExpired` in `src/auth/session.ts`, called first by `scheduled()`): expired sessions and finished sign-in attempts are deleted in indexed batches of 500, at most 10 batches per table per run, independently of the deletion work (a failure in either never skips the other; failure raises the `purge_failed` alert). Expired sessions never authenticated anyway (`lookupSession` checks `expires_at` itself); this closes the Phase 6 storage gap. No migration was needed: `idx_sessions_expires` and `idx_attempts_expires` already existed (a test asserts the query plan uses them). Tests: `tests/session-cleanup.test.ts`.
+- **Load test** (`scripts/load-test.mjs`, results in [LOAD-TEST-RESULTS.md](LOAD-TEST-RESULTS.md)): concurrent writes, same-question races, retries, dashboard and progress reads for light and heavy accounts, mixed load, production rate limits, with D1 rows read/written per request.
+- **Operations**: [OPERATIONS.md](OPERATIONS.md), `ops/sessions-status.sql`, `ops/revoke-sessions.sql`, `ops/revoke-all-sessions.sql` (executed by tests).
+- **Owner-run checks**: [REAL-GOOGLE-CHECKLIST.md](REAL-GOOGLE-CHECKLIST.md), [LAUNCH-CHECKLIST.md](LAUNCH-CHECKLIST.md), and `roundwise-frontend/scripts/verify-preview.mjs` for a deploy preview.
+- **Release gate**: `node scripts/release-check.mjs` runs every suite in both projects and the owner items; it prints READY only if all pass.
 
 ## What Phase 6 implements (frontend, `roundwise-frontend`; invisible until `AUTH_ENABLED` is on)
 - `js/account.js`: reads `/me` in the background (3 s limit; any failure leaves the page exactly as it is today), the sign-in dialog, the account menu (name, email, support reference, dashboard, privacy, sign out) and the progress selectors. Pages hand it a row and a callback; it adds nothing to a page unless sign-in is on.
@@ -21,7 +29,7 @@ The public site and public API are unchanged and need no sign-in. Everything bel
 - `/dashboard` (totals, followed companies, account deletion) and `/privacy`. The deletion section only offers deletion when `canDelete` is true; otherwise it explains operator-assisted deletion and shows the support reference.
 - Google's official sign-in button artwork (`img/google-signin-light.svg`, `-dark.svg`, unmodified from Google's published Sign in with Google assets), used at its fixed size.
 - Tests: `tests/sync.test.mjs` (27), `tests/privacy.test.mjs` (4), and Playwright (`npm run test:e2e`): behaviour, axe accessibility audits (light and dark, signed out and in, menu, dialog, dashboard, deletion step) and layout at 320 to 768 px. The browser tests run the real `private.mjs`; the Worker behind it is a fake that follows the revision rule, so Worker behaviour itself is covered only by this repo's tests.
-- **Known gap (privacy text is written to match):** expired session records (which hold name and email) are only deleted by bounded cleanup when someone signs in. They stop working at once, but with no sign-ins they can linger. A scheduled purge in the cron is proposed for Phase 7.
+- **Closed in Phase 7:** expired session records (which hold name and email) used to be deleted only by bounded cleanup at sign-in. The cron now purges them (see Phase 7). They always stopped working at once.
 - **Before sign-in is switched on:** the privacy page has a marked placeholder for the contact address (`tests/privacy.test.mjs` fails to be updated without it being noticed); sign-in stays off until the owner supplies a real address.
 
 ## What Phase 4 implements (API only; no frontend yet)
@@ -65,6 +73,7 @@ The public site and public API are unchanged and need no sign-in. Everything bel
 |---|---|---|---|---|
 | Unit and logic | `npm test` (`tests/deletion.test.ts`, `recovery.test.ts`, `db.test.ts`) | SQLite in process, fake D1 binding | Deletion states, ledger, restore, retries, recovery SQL, alerts, logging | Real D1 behaviour |
 | Local engine | `npm run test:d1-local` | Real D1 engine via `wrangler d1 execute --local` | Migration applies, foreign keys enforced, a failed multi-statement file rolls back | That the Worker's `d1Db` adapter does so |
+| Real stack in a browser | `npm run test:e2e:real` (frontend) | Real Worker on local D1, real Netlify functions, real pages, local stand-in for Google | The whole journey through the real code, on desktop and mobile | Real Google, real Netlify runtime, production D1 |
 | Worker integration | `npm run test:worker-d1` | `wrangler dev --local`: workerd, real local D1 bindings | The production `d1Db`, `deleteAccount`, `admitUser` and `scheduled()` code through real bindings, including a rolled-back failed batch | Production D1 (network, latency, limits, Time Travel), the cron trigger firing, real secrets |
 
 The Worker test starts the pinned local `wrangler` directly and stops its whole process tree (`scripts/lib/wrangler.mjs`); it asserts that nothing still answers on the port afterwards.
@@ -74,8 +83,9 @@ The full checklist of what only production can prove is in [PRODUCTION-VERIFICAT
 - **Production D1**: nothing has run against a remote database. Before first deploy, with `AUTH_ENABLED` off: apply migrations to a scratch database, run `test:worker-d1`-style checks against a deployed preview Worker with scratch bindings, then rehearse rollback.
 - **The cron trigger firing** on Cloudflare, and the Analytics Engine alert point arriving. Only the handler is tested.
 - **Cloudflare notifications on log events**: not verified. The reliable signals are the repeating `deletion_alert` log, the `alert` Analytics point, and `ops/deletion-status.sql`.
-- **Real Google** (`auth_time`, consent screen, domain): untested.
+- **Real Google** (`auth_time`, consent screen, domain): untested. Owner-run steps are in [REAL-GOOGLE-CHECKLIST.md](REAL-GOOGLE-CHECKLIST.md). The local stand-in proves our handling of a correct token, not Google's behaviour.
+- **Netlify precedence** between a function path and redirects: made irrelevant by tests (no redirect matches a private route) and checked on a real deploy by `roundwise-frontend/scripts/verify-preview.mjs`, which has not been run against Netlify.
 - **Revision rule for progress**: implemented and tested on SQLite and the real local D1 engine; see [PROGRESS-SYNC.md](PROGRESS-SYNC.md). Not run on production D1.
-- **Dashboard cost on production D1**: unmeasured. The worst case (all ~4,000 linked questions marked) reads on the order of tens of thousands of rows locally; D1's billing of `json_each` rows is unknown. Measure with `npm run usage` on a scratch deployment before enabling.
+- **Dashboard cost on production D1**: measured locally (about 6,600 rows read for 25 marked questions, about 113,000 for all 4,075; `LOAD-TEST-RESULTS.md`). What D1 *bills* for `json_each` rows on the hosted service, and which plan applies, are unconfirmed; see `OPERATIONS.md` "Capacity" for the options.
 - **Both databases restored to before a deletion**: documented as unprotected.
-- **Registry commit:** `data/question-ids.tsv` is staged but not committed. The append-only checks now fail closed (`kb` `ids:verify` and `validate`, plus `tests/registry.test.ts`) and compare against the committed file when there is one, else the staged copy, which is weaker because re-staging rewrites it. It becomes permanent when the owner approves a commit.
+- **Registry commit:** `data/question-ids.tsv` is committed locally (baseline `d59f5d5`, not pushed). The append-only checks (`kb` `ids:verify` and `validate`, `tests/registry.test.ts`) compare against the committed file. It becomes permanent on the remote only when the owner approves the push; until then a lost local repository would lose the id assignments.

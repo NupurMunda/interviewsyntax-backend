@@ -14,7 +14,7 @@ Everything below **cannot be proven by local tests** and must be checked on Clou
 | Two-database ledger: restoring one database alone still catches resurrected accounts | Same | Rehearse once on scratch databases. |
 
 | `INSERT ... ON CONFLICT DO NOTHING RETURNING`, `UPDATE ... RETURNING` and row-value `IN` behave as locally | Proven on the local D1 engine only | Repeat the `/cas` and `/dashboard` checks of `test:worker-d1` against the preview Worker. |
-| Dashboard cost for a heavy user, and the 5-minute totals memory across isolates | `json_each` row billing is unmeasured | Mark ~4,000 questions on a scratch account, open the dashboard, read `npm run usage`. |
+| Dashboard cost for a heavy user, and the 5-minute totals memory across isolates | Measured locally (6,600 / 113,000 rows read, `LOAD-TEST-RESULTS.md`); D1 billing of `json_each` rows and the plan are unconfirmed | Mark ~4,000 questions on a scratch account and read the hosted rows-read metric for one dashboard view; compare with `OPERATIONS.md` "Capacity". |
 | Per-person write limit (`u:<id>`) and `AUTH_LIMITER` (10/min) behave as intended | Bindings are simulated locally | Hit the endpoints on the preview; confirm 429 and `Retry-After`. |
 
 ## Scheduled execution (cron)
@@ -32,7 +32,7 @@ Local tests prove the alert is **emitted** (log line and Analytics Engine point)
 Ledger keys (`LEDGER_KEY_V1`, `LEDGER_KEY_CURRENT`), Google client credentials and `PUBLIC_ORIGIN` are present, non-empty and correct (an empty secret has happened here before: `/admin` returned 404). Auth must refuse to enable with a missing or weak key; confirm on the preview.
 
 ## Google
-`SELF_SERVICE_DELETE` stays unset until `auth_time` is confirmed. Consent screen status, authorised domain and brand verification, `auth_time` availability, redirect URIs, behaviour of the `netlify.app` domain. See the Phase 3 notes and the manual real-Google checklist (Phase 7). Self-service account deletion stays off until `auth_time` is confirmed.
+`SELF_SERVICE_DELETE` stays unset until `auth_time` is confirmed. Consent screen status, authorised domain and brand verification, `auth_time` availability, redirect URIs, behaviour of the `netlify.app` domain. See `REAL-GOOGLE-CHECKLIST.md` (the manual steps) and `LAUNCH-CHECKLIST.md` (everything else, in order). Self-service account deletion stays off until `auth_time` is confirmed.
 
 ## Netlify
 `private.mjs` forwards cookies and every `Set-Cookie`, is never cached by the CDN, and `/api/*` caching is unchanged. Check response headers on the deployed preview, not only locally.

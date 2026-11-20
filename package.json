@@ -10,6 +10,8 @@
     "test": "vitest run",
     "test:d1-local": "node scripts/d1-local-check.mjs",
     "test:worker-d1": "node scripts/worker-d1-check.mjs",
+    "test:load": "node scripts/load-test.mjs",
+    "release:check": "node scripts/release-check.mjs",
     "export:d1": "tsx scripts/export-d1.mjs",
     "dashboard": "tsx scripts/dashboard.mjs",
     "usage": "wrangler d1 insights roundwise-db --timePeriod 1d --sort-type sum --sort-by reads --limit 10",
