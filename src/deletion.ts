@@ -1,5 +1,6 @@
 import type { Db } from './db';
 import { DAY_MS, DEFAULT_RETENTION_DAYS, INSERT_ENTRY, findEntry, hashesFor, purgeExpired, type LedgerKeys } from './ledger';
+import { deleteBudgetRows } from './user/budget';
 
 // Account deletion is a resumable sequence across two databases, not a transaction. Every step is idempotent and
 // the first step fixes `deleted_at`, so repeating any step changes nothing:
@@ -64,6 +65,10 @@ async function runSteps(ctx: Ctx, user: UserRow): Promise<DeleteResult> {
       ...entries.map((e) => ({ sql: INSERT_ENTRY, params: entry(e, 'complete') })),
       { sql: 'DELETE FROM users WHERE id = ?', params: [user.id] }, // cascades to progress, companies, sessions
     ]);
+
+    // The person's daily dashboard counters. Best effort on purpose: the numbers are only a day's usage under an id that is never
+    // reused, so a failure here must not hold up or undo the deletion; the nightly cleanup (pruneBudget) removes any left over.
+    await deleteBudgetRows(ctx.users, user.id).catch(() => logEvent('budget_cleanup_failed'));
 
     step = 4;
     await ctx.content.batch(entries.map((e) => ({

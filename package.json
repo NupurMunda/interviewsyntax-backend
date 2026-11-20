@@ -11,6 +11,7 @@
     "test:d1-local": "node scripts/d1-local-check.mjs",
     "test:worker-d1": "node scripts/worker-d1-check.mjs",
     "test:load": "node scripts/load-test.mjs",
+    "test:budget-failure": "node scripts/budget-failure-check.mjs",
     "release:check": "node scripts/release-check.mjs",
     "export:d1": "tsx scripts/export-d1.mjs",
     "dashboard": "tsx scripts/dashboard.mjs",

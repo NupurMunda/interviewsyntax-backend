@@ -15,6 +15,7 @@ Everything below **cannot be proven by local tests** and must be checked on Clou
 
 | `INSERT ... ON CONFLICT DO NOTHING RETURNING`, `UPDATE ... RETURNING` and row-value `IN` behave as locally | Proven on the local D1 engine only | Repeat the `/cas` and `/dashboard` checks of `test:worker-d1` against the preview Worker. |
 | Dashboard cost for a heavy user, and the 5-minute totals memory across isolates | Measured locally (6,600 / 113,000 rows read, `LOAD-TEST-RESULTS.md`); D1 billing of `json_each` rows and the plan are unconfirmed | Mark ~4,000 questions on a scratch account and read the hosted rows-read metric for one dashboard view; compare with `OPERATIONS.md` "Capacity". |
+| The dashboard budget table missing/unavailable on real D1 answers 503 for the dashboard only | Verified on local D1 under workerd (`npm run test:budget-failure`); hosted D1 error shape is assumed the same | Optional, on a preview or scratch database only (never production): drop the budget table and confirm the same behaviour. |
 | Per-person limits (writes `u:<id>`, list `l:<id>`, dashboard `d:<id>`), the per-address guards (`ME_LIMITER` 240, `AUTH_LIMITER` 30) and the dashboard daily budget behave as intended | Bindings are simulated locally; the budget is real SQL but D1's `meta.rows_read` is only observed locally | Hit the endpoints on the preview; confirm 429, `Retry-After`, and that `dashboard_budget.rows_read` for one view is close to the hosted rows-read metric. |
 
 ## Scheduled execution (cron)

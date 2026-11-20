@@ -48,6 +48,8 @@ Response sizes (bytes): dashboard, light account (25 rows) 40276; dashboard, hea
 
 ## Shared-D1 protection (added after the first review)
 
+The reservation estimate was later changed from `300 + 30n` to `6000 + 27n` because the numbers below show a fixed cost near 6,000 rows plus about 26 per marked question (25 marked: 6,661 read; 4,075 marked: 113,478). The 6,000 + 27n estimate is 6,675 and 116,025 for those two accounts. The numbers in this section were measured with the earlier estimate; the charge itself is always the rows D1 reports, so they stay valid.
+
 Run 2 now also proves the dashboard cannot exhaust the shared allowance: one heavy account (about 113,000 rows per view) asking 60 times in a minute got 4 views and 56 refusals; the budget charged 452,904 rows while the Worker's own D1 counters read 477,534 (the difference is the progress list and writes in the same run), so the accounting follows real reads. At 499,000 of the 500,000 daily rows the next view is refused with `dashboard_budget` and a `Retry-After`, other accounts are unaffected, and the progress list and sync still work. Eight people behind one address making 144 requests in a minute were never throttled. Content totals now come from the `content_totals` table (four rows) instead of a scan on a cold isolate.
 
 ## Run 2 — production rate limits (240/min per address for /v1/me*, 30/min sign-in per address, 30/min list and 10/min dashboard per person, 60/min writes per person) and the daily dashboard budget

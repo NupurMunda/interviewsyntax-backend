@@ -12,8 +12,11 @@ import type { Db } from '../db';
 export const DAY_MS = 86_400_000;
 const SERVICE = 0;
 
-// Cheap and a little pessimistic for typical accounts; popular questions can cost more, which the correction picks up.
-export const estimateDashboardRows = (marked: number) => 300 + 30 * marked;
+// Fitted to the local measurements in docs/LOAD-TEST-RESULTS.md: 6,661 rows for an account with 25 marked questions and
+// 113,478 for one with all 4,075 marked (a fixed ~6,000 for the company queries plus ~26 per marked question). 6,000 + 27n is
+// a hair above both. Popular questions that many companies ask cost more, which the correction picks up. It is an estimate for
+// the reservation only: what is charged is what D1 reports.
+export const estimateDashboardRows = (marked: number) => 6000 + 27 * marked;
 
 export class BudgetExceeded extends Error {
   constructor(readonly scope: 'user' | 'service', readonly retryAfterS: number) { super(`dashboard budget used up (${scope})`); }
@@ -55,10 +58,17 @@ export async function correct(users: Db, r: Reservation, actual: number): Promis
   if (actual !== r.estimate) await adjust(users, r.day, [r.userId, SERVICE], actual - r.estimate);
 }
 
-// Old days are only clutter. Bounded, and it never touches today or yesterday.
+// Old days are only clutter, and so are the rows of an account that has since been deleted (deleteAccount removes them too, but
+// as a best-effort step that must never block a deletion, so this is the retry). Bounded, and it never touches today or yesterday
+// or the service row (user 0).
 export async function pruneBudget(users: Db, now: number): Promise<number> {
-  const gone = await users.run(
+  const old = await users.run(
     `DELETE FROM dashboard_budget WHERE (day, user_id) IN (SELECT day, user_id FROM dashboard_budget WHERE day < ? LIMIT 500) RETURNING 1 AS x`,
     [dayOf(now) - 1]);
-  return gone.length;
+  const orphans = await users.run(
+    `DELETE FROM dashboard_budget WHERE (day, user_id) IN (SELECT day, user_id FROM dashboard_budget WHERE user_id <> 0 AND user_id NOT IN (SELECT id FROM users) LIMIT 500) RETURNING 1 AS x`, []);
+  return old.length + orphans.length;
 }
+
+// Removes one person's rows (account deletion). Idempotent.
+export const deleteBudgetRows = (users: Db, userId: number) => users.run('DELETE FROM dashboard_budget WHERE user_id = ? RETURNING 1 AS x', [userId]);

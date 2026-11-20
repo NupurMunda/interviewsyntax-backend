@@ -103,6 +103,11 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
   app.get('/v1/me/dashboard', guarded(async (c) => {
     const session = await h.authed(c);
     if (session instanceof Response) return session;
+    if (h.cfg.dashboardUserDailyRows === null || h.cfg.dashboardGlobalDailyRows === null) {
+      logEvent('dashboard_budget_misconfigured'); // names no setting or value
+      return unavailable(c);
+    }
+    const caps = { user: h.cfg.dashboardUserDailyRows, service: h.cfg.dashboardGlobalDailyRows };
     const limit = await h.dashboardLimiter.check(`d:${session.userId}`);
     if (!limit.allowed) { c.header('Retry-After', String(limit.retryAfter)); return error(c, 429, 'rate_limited', 'too many dashboard views, wait a moment'); }
 
@@ -115,7 +120,7 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
     let reservation: Reservation | undefined;
     try {
       const data = await dashboard(users, content, session.userId, h.now(), async (marked) => {
-        reservation = await reserveDashboard(h.users, session.userId, h.now(), estimateDashboardRows(marked), { user: h.cfg.dashboardUserDailyRows, service: h.cfg.dashboardGlobalDailyRows });
+        reservation = await reserveDashboard(h.users, session.userId, h.now(), estimateDashboardRows(marked), caps);
       });
       if (reservation) await correct(h.users, reservation, measured ?? reservation.estimate).catch(() => undefined);
       return c.json({ data });

@@ -119,12 +119,12 @@ describe('dashboard daily read budget', () => {
   });
 
   it('cannot be passed by many requests at the same moment (the reservation is one conditional write)', async () => {
-    const e = setup({ env: { DASHBOARD_USER_DAILY_ROWS: '1000' } });   // estimate for 3 marked questions is 390: two fit, a third does not
+    const e = setup({ env: { DASHBOARD_USER_DAILY_ROWS: '14000' } });   // estimate for 3 marked questions is 6,081: two fit, a third does not
     const p = await person(e);
     const answers = await Promise.all(Array.from({ length: 12 }, () => get(e, '/dashboard', p)));
     expect(statuses(answers).filter((s) => s === 200)).toHaveLength(2);
     expect(statuses(answers).filter((s) => s === 429)).toHaveLength(10);
-    expect(budget(e, p.id)[0].rows_read).toBeLessThanOrEqual(1000);
+    expect(budget(e, p.id)[0].rows_read).toBeLessThanOrEqual(14000);
   });
 
   it('corrects the estimate to the rows the database really read', async () => {
@@ -132,14 +132,14 @@ describe('dashboard daily read budget', () => {
     const p = await person(e);
     expect((await get(e, '/dashboard', p)).status).toBe(200);
     expect(budget(e, p.id)[0].rows_read).toBe(e.tally.rows);        // true-up, up or down
-    expect(budget(e, p.id)[0].rows_read).not.toBe(390);
+    expect(budget(e, p.id)[0].rows_read).not.toBe(6000 + 27 * 3);
   });
 
   it('keeps the estimate where the database reports no row counts', async () => {
     const e = setup();                                              // plain SQLite adapter: no meta
     const p = await person(e);
     expect((await get(e, '/dashboard', p)).status).toBe(200);
-    expect(budget(e, p.id)[0].rows_read).toBe(300 + 30 * 3);
+    expect(budget(e, p.id)[0].rows_read).toBe(6000 + 27 * 3);
   });
 
   it('gives the reservation back when the request fails, and never charges a refused or failed view', async () => {
