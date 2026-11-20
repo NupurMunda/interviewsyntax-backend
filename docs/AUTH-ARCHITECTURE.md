@@ -1,0 +1,71 @@
+# Sign-in and progress: architecture and status
+
+The public site and public API are unchanged and need no sign-in. Everything below is additive and off until `AUTH_ENABLED=true`. Nothing in this document has been deployed, pushed or committed.
+
+## Phase status
+
+| Phase | Scope | Status |
+|---|---|---|
+| 1 | Permanent question ids (`kb`, registry) | Done locally, tested |
+| 2 | Users and ledger schema, DB interface, deletion machinery, cron, recovery tooling | Done locally, tested (see below) |
+| 3 | OAuth, sessions, CSRF, reauth | Done locally, tested with a stubbed Google (not real Google) |
+| 4 | Progress, companies, dashboard, `DELETE /me` (API only) | Done locally, tested on SQLite and the real local D1 engine |
+| 5 | Netlify `private.mjs` pass-through | Not started |
+| 6 | Frontend and browser tests | Not started |
+| 7 | Load test, monitoring block, runbook, real-Google checklist | Not started |
+
+## What Phase 4 implements (API only; no frontend yet)
+- `src/user/queries.ts` (all SQL for signed-in data) and `src/user/routes.ts`. Routes, all under `/v1/me`, all private and `no-store`: `GET/PUT /progress`, `GET /companies`, `PUT /companies/:slug`, `GET /dashboard`, `DELETE /` (account deletion).
+- Writes are compare-and-swap on a server revision with an idempotency key; conflicts return 409 with the current state; no client clock is used. The exact rule: [PROGRESS-SYNC.md](PROGRESS-SYNC.md).
+- Writes check the question or company exists (visible, right kind) and are limited per person (`u:<id>`, same 60/min binding as reads). Bodies are strict, 2 KB at most, JSON only, same-origin only.
+- Dashboard: two reads of the users database in one batch, then the content database queried with the person's ids as one JSON parameter (`json_each`), then one lookup for company names. Orphans stay stored and are never counted. Public totals are kept in Worker memory for 5 minutes.
+- Account deletion: `DELETE /v1/me` needs our origin, a session, the typed phrase `delete my account` and a verified recent sign-in (`reauth_at`). **Off by default** (`SELF_SERVICE_DELETE` unset): it answers 403 `deletion_unavailable`. While off, deletion is operator-assisted with `ops/request-deletion.sql`, which only marks the account; the cron then runs the normal steps. `GET /v1/me` returns `canDelete` and `ref` (the reference the person quotes to support).
+- Maintenance: old `none` rows are pruned (35 days, 500 per cron run, indexed).
+- Tests: `tests/progress.test.ts` (34), the extended `npm run test:worker-d1` (15 checks on real local D1, including a CAS race, pruning, and the `json_each` dashboard).
+- **Not in Phase 4:** the selectors, sign-in modal, dashboard page, privacy page, accessibility and mobile layout, and the client sync queue. They are Phase 6, so nothing is visible to people yet.
+
+## What Phase 3 implements (behind `AUTH_ENABLED="true"`, off by default)
+- `src/auth/config.ts` (settings, fail closed), `crypto.ts`, `google.ts` (authorization URL, code exchange, ID-token verification), `session.ts`, `routes.ts` (the endpoints), `index.ts` (Worker wiring). `src/worker.ts` sends `/v1/auth/*` and `/v1/me` to this app only when the flag is exactly `"true"`; every other path is the unchanged public app.
+- Endpoints: `GET /v1/auth/google?next=`, `GET /v1/auth/callback`, `POST /v1/auth/reauth`, `POST /v1/auth/logout`, `GET /v1/me`. Netlify forwarding (`/auth/*`, `/me` to these) is Phase 5, so nothing can reach them from the site yet.
+- Settings (Worker secrets and vars): `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `PUBLIC_ORIGIN` (exact origin, https except localhost), `LEDGER_KEY_V<n>` and `LEDGER_KEY_CURRENT`, optional `SESSION_IDLE_DAYS` (14), `SESSION_ABSOLUTE_DAYS` (90), `REAUTH_MAX_AGE_MINUTES` (10). Missing or malformed values answer 503 on the auth routes only.
+- Tests: `tests/auth.test.ts` (46), `tests/worker-auth.test.ts` (3): stubbed Google with a generated RSA key. Real Google is not involved anywhere.
+
+## Security assumptions (Phase 3)
+1. **TLS and the proxy:** Netlify terminates TLS and forwards to the Worker with `x-api-key`; only it can call the auth routes, and `x-client-ip` is trusted only with a valid key. The Worker's own address is therefore not a public sign-in endpoint.
+2. **Google is the identity authority.** We trust a Google-signed ID token only after: RS256 pinned (never the token's own choice), signature against Google's published keys, issuer, audience (and `azp` for multi-audience tokens), expiry and issued-at with 60 s skew, our per-attempt nonce, a non-empty subject. The keys come from Google over HTTPS and are cached for an hour, refetched at most once a minute.
+3. **Binding an attempt to one browser:** random `state` (256 bit) stored only as a hash, mirrored in an HttpOnly `__Host-oauth` cookie; PKCE S256; nonce; single use (atomic delete); 10 minute lifetime. A callback without the matching cookie is refused, which stops login CSRF.
+4. **Sessions** are random 256-bit tokens in an HttpOnly, Secure, SameSite=Lax `__Host-sid` cookie; only the SHA-256 hash is stored. A database read does not reveal a usable cookie. Expiry is by timestamp inside the lookup. Idle (14 d) slides at most once an hour; absolute (90 d) never extends.
+5. **CSRF:** SameSite=Lax cookies, an exact `Origin` match on every POST, JSON-only body on reauth; sign-in start is a GET that changes nothing but creates a short-lived attempt.
+6. **No tokens kept:** Google's access and ID tokens are used once and discarded; no refresh token is requested (`access_type` is not set).
+7. **Personal data:** the Google subject lives only in `users`; name and email only in `sessions`, and only the email if Google marks it verified. Logs hold event names and reason codes, never identifiers (tested).
+8. **Open redirects:** the post sign-in destination is a same-site path or `/`; `/auth/*` and `/me*` are refused as destinations.
+9. **Recent authentication is unproven against real Google.** The reauth flow asks for `auth_time` (claims, `max_age`, `prompt=login`) and accepts nothing without a fresh, present `auth_time` on an attempt tied to this session and account. Whether Google returns it to our client is unknown, so self-service deletion must stay off (Phase 4) until a real test confirms it.
+10. **Fail closed:** ledger unreadable at sign-in means no sign-in; an account being deleted cannot sign in; bad config disables auth routes only.
+11. **Not covered:** account takeover at Google, a compromised device, XSS on our own pages (CSP is unchanged, HttpOnly protects the cookie but not actions taken from the page), and malicious browser extensions.
+
+## What Phase 2 implements
+- `migrations/users/0001_users.sql`, `migrations/content/0001_deletion_ledger.sql` and their down scripts (`migrations/down/`).
+- `src/db.ts` (the `Db` interface and the D1 adapter), `src/db-sqlite.ts` (local and test adapter), `src/ledger.ts` (versioned HMAC keys), `src/deletion.ts` (resumable deletion, sign-in guard, reconcile, sweep), `src/cron.ts` (15-minute reconcile and alerts).
+- `ops/deletion-status.sql` and `ops/deletion-recover.sql` for stuck deletions. How deletion, backups and recovery work: [DELETION-RECOVERY.md](DELETION-RECOVERY.md).
+- `wrangler.toml`: a cron trigger (a no-op until auth is enabled) and a **commented-out** `USERS_DB` binding. No database exists remotely.
+
+## Three kinds of test, and what each proves
+
+| Kind | Command | Runs on | Proves | Does not prove |
+|---|---|---|---|---|
+| Unit and logic | `npm test` (`tests/deletion.test.ts`, `recovery.test.ts`, `db.test.ts`) | SQLite in process, fake D1 binding | Deletion states, ledger, restore, retries, recovery SQL, alerts, logging | Real D1 behaviour |
+| Local engine | `npm run test:d1-local` | Real D1 engine via `wrangler d1 execute --local` | Migration applies, foreign keys enforced, a failed multi-statement file rolls back | That the Worker's `d1Db` adapter does so |
+| Worker integration | `npm run test:worker-d1` | `wrangler dev --local`: workerd, real local D1 bindings | The production `d1Db`, `deleteAccount`, `admitUser` and `scheduled()` code through real bindings, including a rolled-back failed batch | Production D1 (network, latency, limits, Time Travel), the cron trigger firing, real secrets |
+
+The Worker test starts the pinned local `wrangler` directly and stops its whole process tree (`scripts/lib/wrangler.mjs`); it asserts that nothing still answers on the port afterwards.
+
+## Not yet tested (known gaps)
+The full checklist of what only production can prove is in [PRODUCTION-VERIFICATION.md](PRODUCTION-VERIFICATION.md). In short:
+- **Production D1**: nothing has run against a remote database. Before first deploy, with `AUTH_ENABLED` off: apply migrations to a scratch database, run `test:worker-d1`-style checks against a deployed preview Worker with scratch bindings, then rehearse rollback.
+- **The cron trigger firing** on Cloudflare, and the Analytics Engine alert point arriving. Only the handler is tested.
+- **Cloudflare notifications on log events**: not verified. The reliable signals are the repeating `deletion_alert` log, the `alert` Analytics point, and `ops/deletion-status.sql`.
+- **Real Google** (`auth_time`, consent screen, domain): untested.
+- **Revision rule for progress**: implemented and tested on SQLite and the real local D1 engine; see [PROGRESS-SYNC.md](PROGRESS-SYNC.md). Not run on production D1.
+- **Dashboard cost on production D1**: unmeasured. The worst case (all ~4,000 linked questions marked) reads on the order of tens of thousands of rows locally; D1's billing of `json_each` rows is unknown. Measure with `npm run usage` on a scratch deployment before enabling.
+- **Both databases restored to before a deletion**: documented as unprotected.
+- **Registry commit:** `data/question-ids.tsv` is staged but not committed. The append-only checks now fail closed (`kb` `ids:verify` and `validate`, plus `tests/registry.test.ts`) and compare against the committed file when there is one, else the staged copy, which is weaker because re-staging rewrites it. It becomes permanent when the owner approves a commit.
