@@ -3,6 +3,7 @@ import { workersRateLimiter, type RateLimitBinding } from './rate-limit';
 import { analyticsSink, type AnalyticsBinding } from './traffic';
 import { d1Store, type D1Like } from './store/d1';
 import { scheduled, type CronEnv } from './cron';
+import { handleAuth, isAuthPath, type AuthEnv } from './auth';
 
 interface Env {
   DB: D1Like;
@@ -20,6 +21,8 @@ let app: ReturnType<typeof createApp> | undefined;
 
 export default {
   fetch(request: Request, env: Env, ctx: unknown) {
+    // Sign-in routes exist only while the feature flag is on; everything else below is the unchanged public API.
+    if (env.AUTH_ENABLED === 'true' && isAuthPath(new URL(request.url).pathname)) return handleAuth(request, env as unknown as AuthEnv, ctx);
     app ??= createApp(d1Store(env.DB), {
       allowedOrigin: env.ALLOWED_ORIGIN ?? 'http://localhost:5173',
       apiKey: env.API_KEY,

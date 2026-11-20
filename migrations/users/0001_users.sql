@@ -2,7 +2,7 @@
 -- deletion ledger. Nothing here is public content. All timestamps are integer milliseconds since the epoch (UTC).
 
 CREATE TABLE users (
-  id INTEGER PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,       -- never reused: a deleted account's id must not be handed to a new person
   public_ref TEXT NOT NULL UNIQUE,            -- random, opaque; keys the browser cache; not derived from anything
   google_sub TEXT NOT NULL UNIQUE,            -- Google's opaque account id; the only identity we keep
   created_at INTEGER NOT NULL,
