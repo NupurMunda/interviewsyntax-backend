@@ -49,6 +49,8 @@ CREATE TABLE user_progress (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, question_type, question_id)
 ) WITHOUT ROWID;
+-- Lets maintenance find old 'none' tombstones without scanning every progress row.
+CREATE INDEX idx_progress_tombstones ON user_progress(updated_at) WHERE status = 'none';
 
 CREATE TABLE user_companies (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -36,7 +36,7 @@ describe('AUTH_ENABLED flag', () => {
 
   it('only sign-in paths are routed to auth; every other path is the public app', async () => {
     const { isAuthPath } = await import('../src/auth');
-    expect(['/v1/me', '/v1/auth/google', '/v1/auth/callback', '/v1/auth/logout'].every(isAuthPath)).toBe(true);
-    expect(['/v1/health', '/v1/companies', '/v1/mex', '/v1/authx', '/v1/me/progress', '/admin'].some(isAuthPath)).toBe(false);
+    expect(['/v1/me', '/v1/me/progress', '/v1/me/companies/acme', '/v1/me/dashboard', '/v1/auth/google', '/v1/auth/callback', '/v1/auth/logout'].every(isAuthPath)).toBe(true);
+    expect(['/v1/health', '/v1/companies', '/v1/mex', '/v1/authx', '/v1/meta', '/admin'].some(isAuthPath)).toBe(false);
   });
 });

@@ -8,6 +8,8 @@ export interface AuthConfig {
   sessionIdleDays: number;
   sessionAbsoluteDays: number;
   reauthMaxAgeMinutes: number;
+  // Self-service account deletion. Off until a real Google test shows auth_time is returned (docs/PRODUCTION-VERIFICATION.md).
+  selfServiceDelete: boolean;
   secureCookies: boolean;
   cookies: { session: string; oauth: string };
 }
@@ -43,6 +45,7 @@ export function authConfigFromEnv(env: Record<string, string | undefined>): Auth
     sessionIdleDays,
     sessionAbsoluteDays,
     reauthMaxAgeMinutes: number(env, 'REAUTH_MAX_AGE_MINUTES', 10, 1, 60),
+    selfServiceDelete: env.SELF_SERVICE_DELETE === 'true',
     secureCookies,
     // The __Host- prefix forces Secure, Path=/ and no Domain. Plain http localhost cannot use it.
     cookies: secureCookies ? { session: '__Host-sid', oauth: '__Host-oauth' } : { session: 'sid', oauth: 'oauth' },

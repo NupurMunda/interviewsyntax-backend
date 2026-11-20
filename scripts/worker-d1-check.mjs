@@ -1,6 +1,7 @@
 // Actual Worker integration test: runs src/db.ts (d1Db), src/deletion.ts and src/cron.ts inside workerd, against
 // real local D1 bindings, through `wrangler dev --local`. Throwaway state, no network, no Cloudflare account.
 // Usage: npm run test:worker-d1
+import { execFileSync } from 'node:child_process';
 import { runWrangler, startWrangler, stopTree } from './lib/wrangler.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,6 +19,10 @@ let server;
 try {
   run('d1', 'execute', 'USERS_DB', '--file', 'migrations/users/0001_users.sql');
   run('d1', 'execute', 'DB', '--file', 'migrations/content/0001_deletion_ledger.sql');
+  // Public content for the dashboard check: the test fixture, exported the same way production content is.
+  const contentSql = join(state, 'content.sql');
+  execFileSync(process.execPath, ['--import', 'tsx', join(root, 'scripts/export-d1.mjs'), contentSql], { cwd: root, env: { ...process.env, KB_DB_PATH: join(root, 'fixtures/sample.db') }, stdio: ['ignore', 'ignore', 'inherit'] });
+  run('d1', 'execute', 'DB', '--file', contentSql);
   server = startWrangler(['dev', '--config', config, '--local', '--persist-to', state, '--port', String(port)], { cwd: root });
   const get = async (path) => (await fetch(`http://127.0.0.1:${port}${path}`)).json();
   let ready = false;
@@ -33,8 +38,19 @@ try {
   check('deleteAccount completes across both real databases', d.result.state === 'complete' && d.ledgerUsers === 1 && d.ledgerContent === 1 && d.progress === 0);
   check('a restored account is removed at sign-in', d.admission.admit === 'new');
 
+  const k = await get('/cas');
+  check('first write inserts at revision 1, a retry is a duplicate, an update bumps it (RETURNING works on D1)', k.first.outcome === 'applied' && k.first.rev === 1 && k.retry.outcome === 'duplicate' && k.update.rev === 2);
+  check('a stale revision conflicts on D1 and overwrites nothing', k.stale.outcome === 'conflict' && k.stale.value === 'revisit' && k.stale.rev === 2);
+  check('20 concurrent first writes: exactly one wins on D1', k.winners === 1);
+  check('company write works on D1', k.company.outcome === 'applied' && k.company.value === 1);
+  check('tombstone pruning works on D1 and a stale non-zero revision cannot recreate the row', k.pruned === 1 && k.staleAfterPrune.outcome === 'conflict' && k.rowsAfter === 0);
+
+  const dash = await get('/dashboard');
+  check('dashboard (json_each across both D1 databases) counts correctly and ignores hidden ids', dash.totals.company_dsa.done === 2 && dash.totals.company_dsa.revisit === 1 && dash.totals.ai.done === 1 && dash.totals.company_dsa.total === 8);
+  check('dashboard lists companies with progress', dash.companies.map((c) => c.slug).join() === 'acme,globex');
+
   const c = await get('/cron');
-  check('scheduled() resumes an incomplete deletion', c.usersLeft === 2 && c.ledgerContent === 2);
+  check('scheduled() resumes an incomplete deletion', c.usersLeft === 4 && c.ledgerContent === 2);
 } finally {
   await stopTree(server);
   await new Promise((r) => setTimeout(r, 2000));

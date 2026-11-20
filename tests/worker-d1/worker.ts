@@ -3,6 +3,7 @@ import { scheduled } from '../../src/cron';
 import { d1Db, type D1Binding } from '../../src/db';
 import { admitUser, deleteAccount } from '../../src/deletion';
 import { ledgerKeysFromEnv } from '../../src/ledger';
+import { dashboard, pruneTombstones, writeCompany, writeProgress } from '../../src/user/queries';
 
 interface Env { USERS_DB: D1Binding; DB: D1Binding; [k: string]: unknown }
 const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } });
@@ -32,6 +33,30 @@ export default {
       await users.run('INSERT INTO users (public_ref, google_sub, created_at) VALUES (?, ?, ?)', ['rz2', 'sub-z', 1]);
       const admission = await admitUser(ctx, 'sub-z');
       return json({ result, admission, ledgerUsers: await count(users, 'deletion_ledger'), ledgerContent: await count(content, 'deletion_ledger'), progress: await count(users, 'user_progress') });
+    }
+    if (path === '/cas') {
+      await users.run('INSERT INTO users (public_ref, google_sub, created_at) VALUES (?, ?, ?)', ['rcas', 'sub-cas', 1]);
+      const id = Number((await users.run('SELECT id FROM users WHERE google_sub = ?', ['sub-cas']))[0].id);
+      const t = ctx.now();
+      const first = await writeProgress(users, id, 'ai', 1, 'done', 0, 'op-aaaaaaaa1', t);
+      const retry = await writeProgress(users, id, 'ai', 1, 'done', 0, 'op-aaaaaaaa1', t);
+      const update = await writeProgress(users, id, 'ai', 1, 'revisit', 1, 'op-bbbbbbbb2', t);
+      const stale = await writeProgress(users, id, 'ai', 1, 'none', 1, 'op-cccccccc3', t);
+      const raced = await Promise.all(Array.from({ length: 20 }, (_, i) => writeProgress(users, id, 'ai', 2, 'done', 0, 'op-race-' + String(i).padStart(4, '0'), t)));
+      const company = await writeCompany(users, id, 'acme', true, 0, 'op-company-01', t);
+      await writeProgress(users, id, 'ai', 3, 'none', 0, 'op-old-00001', t - 40 * 86_400_000);
+      const pruned = await pruneTombstones(users, t);
+      const staleAfterPrune = await writeProgress(users, id, 'ai', 3, 'done', 4, 'op-stale-0001', t);
+      const rowsAfter = Number((await users.run('SELECT COUNT(*) n FROM user_progress WHERE question_id = 3'))[0].n);
+      return json({ first, retry, update, stale, winners: raced.filter((r) => r.outcome === 'applied').length, company, pruned, staleAfterPrune, rowsAfter });
+    }
+    if (path === '/dashboard') {
+      await users.run('INSERT INTO users (public_ref, google_sub, created_at) VALUES (?, ?, ?)', ['rdash', 'sub-dash', 1]);
+      const id = Number((await users.run('SELECT id FROM users WHERE google_sub = ?', ['sub-dash']))[0].id);
+      for (const [type, qid, status] of [['company_dsa', 3, 'done'], ['company_dsa', 4, 'done'], ['company_dsa', 5, 'revisit'], ['ai', 1, 'done'], ['company_dsa', 14, 'done']]) {
+        await users.run('INSERT INTO user_progress VALUES (?, ?, ?, ?, 1, ?, ?)', [id, type, qid, status, 'op', ctx.now()]);
+      }
+      return json(await dashboard(users, content, id, ctx.now()));
     }
     if (path === '/cron') {
       await users.run('INSERT INTO users (public_ref, google_sub, created_at, deleting_at) VALUES (?, ?, 1, ?)', ['rc', 'sub-c', ctx.now() - 60_000]);

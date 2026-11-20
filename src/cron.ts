@@ -1,5 +1,6 @@
 import { d1Db, type D1Binding } from './db';
 import { reconcile, logEvent } from './deletion';
+import { pruneTombstones } from './user/queries';
 import { ledgerKeysFromEnv } from './ledger';
 import type { AnalyticsBinding } from './traffic';
 
@@ -18,6 +19,7 @@ export async function scheduled(env: CronEnv, now: () => number = Date.now) {
     const keys = ledgerKeysFromEnv(env as Record<string, string | undefined>);
     const summary = await reconcile({ users: d1Db(env.USERS_DB), content: d1Db(env.DB), keys, now });
     logEvent('reconcile', { ...summary });
+    logEvent('tombstones_pruned', { count: await pruneTombstones(d1Db(env.USERS_DB), now()) });
     // Repeats on every run while anything is stuck or old, so an unresolved deletion cannot go unnoticed.
     if (summary.stuck || summary.oldestPendingMinutes > 15) {
       try { env.TRAFFIC?.writeDataPoint({ indexes: ['deletion'], blobs: ['alert', 'deletion_incomplete', '', '', '', ''], doubles: [summary.stuck, summary.oldestPendingMinutes] }); } catch { /* never fails the cron */ }

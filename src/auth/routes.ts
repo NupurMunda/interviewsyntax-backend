@@ -9,6 +9,7 @@ import type { AuthConfig } from './config';
 import { randomToken, sameSecret, sha256Hex } from './crypto';
 import { AuthError, authorizationUrl, createJwks, exchangeCode, verifyIdToken, type GoogleDeps } from './google';
 import { createSession, lookupSession, revokeSession, type Session } from './session';
+import { registerUserRoutes } from '../user/routes';
 
 export interface AuthDeps {
   users: Db;
@@ -73,7 +74,7 @@ export function createAuthApp(deps: AuthDeps) {
       return c.json({ error: { code: 'unauthorized', message: 'missing or invalid x-api-key' } }, 401);
     }
     const ip = deps.apiKey ? (c.req.header('x-client-ip') ?? deps.clientIp(c)) : deps.clientIp(c);
-    const strict = c.req.path !== '/v1/me';
+    const strict = c.req.path !== '/v1/me' && !c.req.path.startsWith('/v1/me/');
     const { allowed, retryAfter } = await (strict ? deps.strictLimiter ?? deps.rateLimiter : deps.rateLimiter).check(`${strict ? 'auth' : 'me'}:${ip}`);
     if (!allowed) {
       c.header('Retry-After', String(retryAfter));
@@ -214,11 +215,22 @@ export function createAuthApp(deps: AuthDeps) {
         clear(c, cfg.cookies.session);
         return c.json({ signedIn: false }, 401);
       }
-      return c.json({ signedIn: true, name: session.name, email: session.email, ref: session.publicRef });
+      return c.json({ signedIn: true, name: session.name, email: session.email, ref: session.publicRef, canDelete: cfg.selfServiceDelete });
     } catch (e) {
       if (e instanceof StoreUnavailableError) return unavailable(c); // the cookie stays: the session may be fine
       throw e;
     }
+  });
+
+  registerUserRoutes(app, {
+    cfg, users, content: deps.content, rateLimiter: deps.rateLimiter, now, ctx, sameOrigin,
+    clearSession: (c) => clear(c, cfg.cookies.session),
+    async authed(c) {
+      const { session, token } = await currentSession(c);
+      if (session) return session;
+      if (token) clear(c, cfg.cookies.session);
+      return c.json({ error: { code: 'unauthenticated', message: 'sign in first' } }, 401);
+    },
   });
 
   return app;

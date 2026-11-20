@@ -16,7 +16,7 @@ export interface AuthEnv {
   [secret: string]: unknown;
 }
 
-export const isAuthPath = (pathname: string) => pathname.startsWith('/v1/auth/') || pathname === '/v1/me';
+export const isAuthPath = (pathname: string) => pathname.startsWith('/v1/auth/') || pathname === '/v1/me' || pathname.startsWith('/v1/me/');
 
 type Built = { app: ReturnType<typeof createAuthApp> } | { error: true };
 let built: Built | undefined;
