@@ -6,6 +6,8 @@ const DAY_MS = 86_400_000;
 // last_seen_at and the sliding expiry are only rewritten when older than this, so a signed-in page view costs reads, not writes.
 export const TOUCH_AFTER_MS = 3_600_000;
 const CLEANUP_BATCH = 50;
+export const PURGE_BATCH = 500;
+export const PURGE_MAX_BATCHES = 10;
 
 export interface Session {
   idHash: string;
@@ -30,6 +32,25 @@ export async function createSession(users: Db, cfg: AuthConfig, now: number, use
     { sql: 'DELETE FROM oauth_attempts WHERE state_hash IN (SELECT state_hash FROM oauth_attempts WHERE expires_at <= ? LIMIT ?)', params: [now, CLEANUP_BATCH] },
   ]);
   return token;
+}
+
+// Scheduled storage maintenance: removes expired sessions and finished sign-in attempts in small indexed batches
+// (idx_sessions_expires, idx_attempts_expires), at most PURGE_BATCH x PURGE_MAX_BATCHES rows per table per run; whatever is left
+// goes on the next run. Safe to run concurrently (a row is deleted once; the loser deletes zero). Expired sessions never
+// authenticate, with or without this (lookupSession checks expires_at itself), so this is storage hygiene only.
+export async function purgeExpired(users: Db, now: number): Promise<{ sessions: number; attempts: number }> {
+  const sweep = async (table: string, key: string) => {
+    let total = 0;
+    for (let i = 0; i < PURGE_MAX_BATCHES; i++) {
+      const gone = (await users.run(
+        `DELETE FROM ${table} WHERE ${key} IN (SELECT ${key} FROM ${table} WHERE expires_at <= ? LIMIT ?) RETURNING 1 AS x`,
+        [now, PURGE_BATCH])).length;
+      total += gone;
+      if (gone < PURGE_BATCH) break;
+    }
+    return total;
+  };
+  return { sessions: await sweep('sessions', 'id_hash'), attempts: await sweep('oauth_attempts', 'state_hash') };
 }
 
 // Returns null for anything that is not a currently valid session (unknown, expired, user being deleted). Database
