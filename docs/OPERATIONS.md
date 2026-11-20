@@ -73,9 +73,24 @@ Expired sessions never authenticate, so this is storage hygiene, not a security 
 | `LEDGER_KEY_V*` | add a new version, set `LEDGER_KEY_CURRENT`, keep the old one while old entries live | see `DELETION-RECOVERY.md` |
 
 ### "Too many requests" complaints
-`/v1/me*` allows 60 requests a minute **per network address** and writes 60 a minute per person; sign-in starts 10 a minute per address. A page view uses about three requests. People behind one address (school, office, shared Wi-Fi) share the 60. The page backs off by itself and retries. If this becomes common, raise the `RATE_LIMITER` limit in `wrangler.toml` (the setting is per address, so raising it is safe for the database, which is the real constraint: see "Capacity").
+Limits, and what each is keyed on (Cloudflare rate-limit bindings in `wrangler.toml`; each is counted per Cloudflare location and is approximate):
+
+| Request | Limit | Keyed on | Binding |
+|---|---|---|---|
+| Public API `/v1/*` (unchanged) | 60/min | address | `RATE_LIMITER` |
+| Signed-in reads `/v1/me*`, all of them | 240/min | **address** (a flood guard) | `ME_LIMITER` |
+| Sign-in start, callback, re-auth, logout | 30/min (about 15 sign-ins) | **address** | `AUTH_LIMITER` |
+| Progress list `GET /v1/me/progress` | 30/min | **person** | `LIST_LIMITER` |
+| Dashboard `GET /v1/me/dashboard` | 10/min, **and** a daily read budget | **person** | `DASHBOARD_LIMITER` + `dashboard_budget` table |
+| Writes (progress, companies) | 60/min | **person** (and the address guard above) | `RATE_LIMITER` |
+
+Several people behind one address (school, office, shared Wi-Fi): the per-address numbers are shared, the per-person numbers are not. A page view is about three requests, so 240/min is eight people doing six page views each in a minute. Someone who hits their own list, dashboard or write limit does not slow a classmate (separate buckets), but their refused requests still count toward the shared 240, so a person hammering the site from a shared address can use up that address's guard for the rest of the minute; it clears within the minute and the page backs off and retries. Missing bindings fall back to `RATE_LIMITER` (dashboard: `AUTH_LIMITER`), so nothing breaks if one is not created yet. If complaints come from shared addresses, raise `ME_LIMITER`/`AUTH_LIMITER` in `wrangler.toml`: both are per address and cheap for the database.
+
+**The dashboard also has a hard daily budget** (the shared-D1 protection): at most `DASHBOARD_USER_DAILY_ROWS` (default 500,000, about four heavy views) rows read per person and `DASHBOARD_GLOBAL_DAILY_ROWS` (default 1,500,000) for everyone, per UTC day, kept in `dashboard_budget` in the users database. A view reserves an estimate with one conditional write, then is charged the rows D1 reported. When used up the dashboard answers 429 `dashboard_budget` with `Retry-After` until midnight UTC; progress, sync and every other page keep working. A rise in `dashboard_budget` log events means someone hit it. Raise the two variables in the Cloudflare dashboard if real usage needs it; old days are pruned by the nightly cleanup.
 
 ## Capacity
+
+The dashboard's question totals come from the `content_totals` table that the KB export fills (four rows) instead of a scan of every question; `ops/refresh-content-totals.sql` recounts them after any hand edit of the content tables. A database loaded before this existed falls back to the live count.
 
 Measured locally with `scripts/load-test.mjs` (`LOAD-TEST-RESULTS.md`): a progress write reads about 8 rows and writes 1; a signed-in page's progress and company reads are cheap for light accounts (28 rows) and proportional to what was marked for heavy ones (about 4,100 rows for all 4,075 questions). **The dashboard is the expensive request**: about 6,600 rows read for a person with 25 marked questions and about 113,000 for someone who marked everything, because each done question is joined to every company that asks it.
 

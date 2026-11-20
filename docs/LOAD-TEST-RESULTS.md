@@ -46,19 +46,38 @@ Response sizes (bytes): dashboard, light account (25 rows) 40276; dashboard, hea
 - PASS: mixed load: only 200 or expected 409 (no 5xx)
 - PASS: no 5xx in the whole mixed run
 
-## Run 2 — production rate limits (60/min for /v1/me*, 10/min for sign-in)
-- one address, 70 rapid reads: 60×200, 10×429
-- PASS: reads are limited to 60 per minute per address
+## Shared-D1 protection (added after the first review)
+
+Run 2 now also proves the dashboard cannot exhaust the shared allowance: one heavy account (about 113,000 rows per view) asking 60 times in a minute got 4 views and 56 refusals; the budget charged 452,904 rows while the Worker's own D1 counters read 477,534 (the difference is the progress list and writes in the same run), so the accounting follows real reads. At 499,000 of the 500,000 daily rows the next view is refused with `dashboard_budget` and a `Retry-After`, other accounts are unaffected, and the progress list and sync still work. Eight people behind one address making 144 requests in a minute were never throttled. Content totals now come from the `content_totals` table (four rows) instead of a scan on a cold isolate.
+
+## Run 2 — production rate limits (240/min per address for /v1/me*, 30/min sign-in per address, 30/min list and 10/min dashboard per person, 60/min writes per person) and the daily dashboard budget
+- one person, 40 rapid progress-list reads: 30×200, 10×429
+- PASS: the progress list is limited to 30 per minute per person
 - PASS: every 429 carries Retry-After
 - PASS: a visitor on a different address is not affected
-- a different person behind the SAME address while it is limited: 429
-- PASS: people behind one shared address share the limit (documented behaviour, see remaining risks)
-- PASS: a write from the limited address is refused
-- PASS: the refused write left no row behind
+- a different person behind the SAME address while the first person is rate limited: 200
+- PASS: a per-person limit does not throttle someone else on the same address
+- 8 people behind ONE address, 6 page views each (144 requests in one minute): 200×144
+- PASS: eight people sharing one address can use the site without being throttled
+- one address flooding /v1/me with 260 requests: 200×240 429×20
+- PASS: the per-address guard allows 240 signed-in requests per minute
+- PASS: writes use their own per-person limit and are not blocked by the list limit
+- PASS: write responses are private and uncacheable
 - one person writing from 70 different addresses: 200×60 429×10
 - PASS: writes are limited to 60 per minute per person, whatever the address
-- 14 sign-in starts from one address: 10×302, 4×429
-- PASS: sign-in starts are limited to 10 per minute per address
+- one heavy account asking for the dashboard 60 times: 200×4 429×56; charged 452904 rows today; D1 cost counters {"queries":111,"rowsRead":477534,"rowsWritten":16}
+- PASS: a heavy account gets at most 10 dashboard views in a minute (got 4)
+- PASS: refused dashboard views are 429, never 5xx
+- PASS: every dashboard answer, refusals included, is private and uncacheable
+- PASS: the dashboard budget recorded what the views read
+- the same account with 499,000 of its 500,000 daily rows used: 429 dashboard_budget
+- PASS: once the daily budget is used up the dashboard answers 429 dashboard_budget
+- PASS: the budget refusal says when to come back
+- PASS: another account can still open its dashboard
+- PASS: the progress list and syncing still work for an account whose dashboard budget is used up
+- 14 sign-in starts from one address: 14×302, 0×429
+- PASS: a shared address can start 14 sign-ins in a minute (the limit is 30 including callbacks)
+- PASS: sign-in endpoints stop at 30 per minute per address
 - PASS: another address can still start sign-in
 
 **All checks passed.**

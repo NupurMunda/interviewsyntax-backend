@@ -63,7 +63,7 @@ Adding more answers later is a data-only change: rebuild the knowledge base, exp
 3. `npx wrangler d1 execute roundwise --remote --file dist/d1-import.sql`
 4. Set `ALLOWED_ORIGIN` in `wrangler.toml`, then `npm run deploy`.
 
-Rate limiting is 60 requests/min per IP: in memory locally, the Workers rate-limit binding (`RATE_LIMITER`) in production.
+Rate limiting: the public API is 60 requests/min per IP: in memory locally, the Workers rate-limit binding (`RATE_LIMITER`) in production. Signed-in routes have their own limits (per address and per person) and the dashboard a daily read budget; see `docs/OPERATIONS.md`.
 
 ## Traffic dashboard
 

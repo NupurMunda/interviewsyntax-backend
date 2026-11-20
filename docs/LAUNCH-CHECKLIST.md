@@ -16,7 +16,7 @@ Order matters: backend first (nothing changes for visitors while the flag is off
 
 ## C. Cloudflare (production), one step at a time
 - [ ] Export of the existing `roundwise-db` taken first (rollback point). Time Travel is available on it.
-- [ ] `interviewsyntax-users` D1 database created; `migrations/users/0001_users.sql` applied; `migrations/content/0001_deletion_ledger.sql` applied to `roundwise-db`. (Both are new tables only; the content tables are untouched. A down script exists for each.)
+- [ ] `interviewsyntax-users` D1 database created; `migrations/users/0001_users.sql` applied (it includes the `dashboard_budget` table); `migrations/content/0001_deletion_ledger.sql` applied to `roundwise-db`. (Both are new tables only; the content tables are untouched. A down script exists for each.)
 - [ ] `USERS_DB` binding uncommented in `wrangler.toml` with the real id; no other `wrangler.toml` change.
 - [ ] Secrets set interactively: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` (the **production** client), `LEDGER_KEY_V1`, `LEDGER_KEY_CURRENT`. `PUBLIC_ORIGIN` set to the production origin exactly.
 - [ ] Worker deployed with `AUTH_ENABLED` **unset**. Public site and API behave exactly as before (compare `/api/v1/health`, a company page, `/prep/ai`).
