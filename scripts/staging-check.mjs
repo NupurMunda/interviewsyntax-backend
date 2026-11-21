@@ -2,7 +2,7 @@
 //   node scripts/staging-check.mjs <worker URL> <public origin> <tokens.json>
 // tokens.json holds session tokens {heavy, light, logout, expired} for seeded fake users in the STAGING users database (never production):
 // "heavy" owns the marks, "light" is a second person, "logout" and "expired" belong to the light user. Cookie names follow PUBLIC_ORIGIN
-// (https gives __Host-sid). Prints one PASS/FAIL line per check and exits 1 on any failure. It writes only to the staging users database.
+// (https gives __Host-sid). If the Worker has an API_KEY (the staging one), put it in the STAGING_API_KEY environment variable; it is sent as x-api-key. Prints one PASS/FAIL line per check and exits 1 on any failure. It writes only to the staging users database.
 import { readFileSync } from 'node:fs';
 
 const [base, origin, tokenFile] = process.argv.slice(2);
@@ -16,6 +16,7 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'} 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function call(path, { method = 'GET', token, body, headers = {}, cookie, redirect = 'manual' } = {}) {
   const h = { ...headers };
+  if (process.env.STAGING_API_KEY) { h['x-api-key'] = process.env.STAGING_API_KEY; h['x-client-ip'] = '203.0.113.7'; }
   const c = cookie ?? (token ? `${cookieName}=${token}` : undefined);
   if (c) h.cookie = c;
   if (body !== undefined) { h['content-type'] ??= 'application/json'; h.origin ??= origin; }
