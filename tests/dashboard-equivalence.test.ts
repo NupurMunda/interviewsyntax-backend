@@ -93,6 +93,8 @@ describe('dashboard: an account above the breakdown cap stays cheap and honest',
     const full = await dashboard(users, db, 1, 50_000_000, undefined, Number.MAX_SAFE_INTEGER);
     expect(full.partial).toBeUndefined(); // within the cap: the same shape as before, no extra field
     expect(capped.partial).toBe(true);
+    expect(capped.breakdownMarks).toBe(cap);
+    expect(full.breakdownMarks).toBeUndefined();
     expect(capped.totals).toEqual(full.totals); // every mark is counted in the totals
 
     // The breakdown equals a full dashboard of an account that has only the most recent `cap` marks.

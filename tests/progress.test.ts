@@ -410,6 +410,7 @@ describe('large dashboards', () => {
     for (const t of Object.keys(expectType)) expect(d.totals[t]).toMatchObject(expectType[t]);
     expect(d.totals.company_dsa.total + d.totals.ai.total + d.totals.system_design.total).toBe(big.count);
     expect(d.partial).toBe(true);
+    expect(d.breakdownMarks).toBe(FULL_BREAKDOWN_MARKS);
     expect(d.companies.length).toBeGreaterThan(0);
     for (const c of d.companies) { const x = expectCo.get(Number(c.slug.slice(3)))!; expect([c.dsa.done, c.hld.done, c.ai.done]).toEqual([x.dsa, x.hld, x.ai]); }
     // Limits: calls to each database, bound parameters per statement (D1 allows 100) and parameter size (D1 allows 2 MB).

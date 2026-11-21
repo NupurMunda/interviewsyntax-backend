@@ -86,14 +86,14 @@ export async function listCompanies(db: Db, userId: number) {
 
 export interface Counts { done: number; revisit: number; total: number }
 export interface DashboardCompany { slug: string; name: string; tracked: boolean; dsa: Counts; hld: Counts; ai: Counts }
-// partial is present (true) only when the account has more marks than FULL_BREAKDOWN_MARKS: the per-company counts then cover the most
-// recent marks, while the totals still cover all of them.
-export interface Dashboard { totals: Record<QuestionType, Counts>; companies: DashboardCompany[]; partial?: true }
+// partial (true) and breakdownMarks are present only when the account has more marks than FULL_BREAKDOWN_MARKS: the per-company counts then
+// cover the breakdownMarks most recent marks, while the totals still cover all of them.
+export interface Dashboard { totals: Record<QuestionType, Counts>; companies: DashboardCompany[]; partial?: true; breakdownMarks?: number }
 
-// Workers Free allows 10 ms of CPU per request and the company breakdown costs about 1.5 ms per 1,000 marks (about 4 ms at 2,500, measured
-// locally by scripts/cpu-bench.mjs). Above this many marks the breakdown uses the most recent ones, so the cost stops growing with the account
-// (the site has about 4,100 questions today, so only someone who has marked almost everything is affected).
-export const FULL_BREAKDOWN_MARKS = 2500;
+// Workers Free allows 10 ms of CPU per request. Measured on Cloudflare (docs/STAGING-STATUS.md) the dashboard cost grows with the marks and the
+// companies they touch: about 8 ms at 100 marks and 14 ms at 2,181 on the first design (cap 2,500). Above this many marks the per-company
+// breakdown uses the most recent ones, so the cost stops growing with the account, while the totals still count every mark.
+export const FULL_BREAKDOWN_MARKS = 500;
 
 // Public totals change only when content is rebuilt, so a few minutes of memory in the Worker isolate saves a table scan per view.
 let totalsMemo: { at: number; value: Record<QuestionType, number> } | undefined;
@@ -165,7 +165,7 @@ export async function dashboard(users: Db, content: Db, userId: number, now: num
   const result: Dashboard = {
     totals: Object.fromEntries(QUESTION_TYPES.map((q) => [q, { done: countOf(agg.byType, TYPE_CODE[q], 1), revisit: countOf(agg.byType, TYPE_CODE[q], 2), total: totals[q] }])) as Dashboard['totals'],
     companies: [],
-    ...(partial ? { partial: true as const } : {}),
+    ...(partial ? { partial: true as const, breakdownMarks: maxMarks } : {}),
   };
 
   const explicit = new Map(companyRows.map((r) => [String(r.company_slug), { tracked: r.tracked === 1, updatedAt: Number(r.updated_at) }]));
