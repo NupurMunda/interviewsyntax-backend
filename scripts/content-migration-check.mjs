@@ -3,6 +3,7 @@
 // the table it builds is identical to the one the export builds, that the index exists, and that the down script undoes it.
 // Usage: npm run test:content-migration   (optionally KB_DB_PATH=<kb.db> to use real content instead of the fixture)
 import { execFileSync } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -76,6 +77,28 @@ try {
   check('migration 0005 builds the identical table', cbFromMigration.rows === cbFromExport.rows && cbFromMigration.body === cbFromExport.body);
   wrangler('--file', '0005_content_blobs.down.sql');
   check('the 0005 down script removes it and leaves content untouched', one("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'content_blobs'").n === 0 && one('SELECT COUNT(*) AS cr FROM company_resources').cr === touched.cr);
+
+  // A content reload (the export applied over a database that already has the tables, as in production) must refresh the 0005 snapshot
+  // together with the content it describes: change a company name in a copy of the knowledge base, reload, and the stored catalog follows.
+  {
+    const kb2 = join(dir, 'kb2.db');
+    copyFileSync(process.env.KB_DB_PATH ?? join(root, 'fixtures/sample.db'), kb2);
+    const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
+    const k = new DatabaseSync(kb2);
+    const target = k.prepare('SELECT id, name FROM companies ORDER BY id LIMIT 1').get();
+    const renamed = `${target.name} RELOADED`;
+    k.prepare('UPDATE companies SET name = ? WHERE id = ?').run(renamed, target.id);
+    k.close();
+    wrangler('--file', 'content.sql'); // the earlier steps ended with the down scripts; a reload of the original export restores the full set
+    const stale = one("SELECT json FROM content_blobs WHERE name = 'catalog'").json;
+    check('before the reload the stored catalog still has the old name', stale.includes(JSON.stringify(target.name).slice(1, -1)) && !stale.includes('RELOADED'));
+    wrangler('--file', '0005_content_blobs.sql'); // applying the migration again changes nothing: it is a snapshot of the content as it is
+    execFileSync(process.execPath, ['--import', 'tsx', join(root, 'scripts/export-d1.mjs'), join(dir, 'content2.sql')], { cwd: root, env: { ...process.env, KB_DB_PATH: kb2 }, stdio: 'ignore' });
+    wrangler('--file', 'content2.sql');
+    const fresh = one("SELECT json FROM content_blobs WHERE name = 'catalog'").json;
+    check('after the reload the stored catalog and prep filters carry the new content', fresh.includes('RELOADED') && one('SELECT COUNT(*) AS n FROM content_blobs').n === 3);
+    check('and the other derived tables were rebuilt by the same reload', one('SELECT COUNT(*) AS n FROM company_dsa_counts').n > 0 && one('SELECT COUNT(*) AS n FROM resource_companies').n > 0);
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
