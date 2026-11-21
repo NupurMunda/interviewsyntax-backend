@@ -346,7 +346,7 @@ describe('dashboard', () => {
     const e = setup(); const p = await person(e);
     await put(e, p, 3, 'done', 0);
     e.users.calls = 0; e.content.calls = 0; await call(e, 'GET', '/dashboard', p);
-    expect([e.users.calls <= 4, e.content.calls <= 3]).toEqual([true, true]); // users: session lookup, one batch, two budget reservations; content: two calls + first-time totals
+    expect([e.users.calls <= 5, e.content.calls <= 3]).toEqual([true, true]); // users: session lookup, one batch, two budget reservations, one analytics counter; content: two calls + first-time totals
     e.users.calls = 0; e.content.calls = 0; await call(e, 'GET', '/dashboard', p);
     expect(e.content.calls).toBeLessThanOrEqual(2); // totals now come from memory
   });
@@ -405,7 +405,7 @@ describe('large dashboards', () => {
     expect(d.companies).toHaveLength(400);
     for (const c of d.companies) { const x = expectCo.get(Number(c.slug.slice(3)))!; expect([c.dsa.done, c.hld.done, c.ai.done]).toEqual([x.dsa, x.hld, x.ai]); }
     // Limits: calls to each database, bound parameters per statement (D1 allows 100) and parameter size (D1 allows 2 MB).
-    expect(e.users.calls).toBeLessThanOrEqual(4); // session lookup, one batch, two budget reservations
+    expect(e.users.calls).toBeLessThanOrEqual(5); // session lookup, one batch, two budget reservations, one analytics counter
     expect(e.content.calls).toBeLessThanOrEqual(4);
     for (const s of e.content.log) {
       expect(s.params.length).toBeLessThanOrEqual(100);

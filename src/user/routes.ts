@@ -6,6 +6,7 @@ import type { Db } from '../db';
 import { deleteAccount, logEvent, type Ctx } from '../deletion';
 import type { RateLimiter } from '../rate-limit';
 import { StoreUnavailableError } from '../store/types';
+import { recordCounts, type ActivityCounts } from './activity';
 import { BudgetExceeded, correct, estimateDashboardRows, reserveDashboard, type Reservation } from './budget';
 import { companyExists, dashboard, listCompanies, listProgress, questionExists, QUESTION_TYPES, writeCompany, writeProgress } from './queries';
 
@@ -39,6 +40,9 @@ const error = (c: Context, status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 429
   c.json({ error: { code, message }, ...extra }, status);
 
 export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
+  // Product analytics (src/user/activity.ts) is best effort: it is awaited so a Worker does not drop it, but it can never fail or change an answer.
+  const count = (userId: number, counts: ActivityCounts) =>
+    recordCounts(h.users, userId, h.now(), counts).catch(() => logEvent('activity_failed'));
   const unavailable = (c: Context) => error(c, 503, 'unavailable', 'temporarily unavailable, try again');
 
   // Writes: our own origin, a JSON body of bounded size, a valid session and a per-person rate limit.
@@ -80,6 +84,7 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
     if (!(await questionExists(h.content, type, id))) return error(c, 404, 'unknown_question', 'no such question');
     const r = await writeProgress(h.users, g.session.userId, type, id, status, base, op, h.now());
     if (r.outcome === 'conflict') return error(c, 409, 'conflict', 'changed elsewhere', { current: { status: r.value ?? 'none', rev: r.rev } });
+    if (r.outcome === 'applied' && (status === 'done' || status === 'revisit')) await count(g.session.userId, status === 'done' ? { done: 1 } : { revisit: 1 });
     return c.json({ data: { type, id, status: r.value, rev: r.rev, duplicate: r.outcome === 'duplicate' } });
   }));
 
@@ -97,6 +102,7 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
     if (!(await companyExists(h.content, slug))) return error(c, 404, 'unknown_company', 'no such company');
     const r = await writeCompany(h.users, g.session.userId, slug, g.body.tracked, g.body.baseRev, g.body.opId, h.now());
     if (r.outcome === 'conflict') return error(c, 409, 'conflict', 'changed elsewhere', { current: { tracked: r.value === 1, rev: r.rev } });
+    if (r.outcome === 'applied' && g.body.tracked) await count(g.session.userId, { tracked: 1 });
     return c.json({ data: { slug, tracked: r.value === 1, rev: r.rev, duplicate: r.outcome === 'duplicate' } });
   }));
 
@@ -123,6 +129,7 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
         reservation = await reserveDashboard(h.users, session.userId, h.now(), estimateDashboardRows(marked), caps);
       });
       if (reservation) await correct(h.users, reservation, measured ?? reservation.estimate).catch(() => undefined);
+      await count(session.userId, { dashboard: 1 });
       return c.json({ data });
     } catch (e) {
       if (reservation) await correct(h.users, reservation, measured ?? 0).catch(() => undefined);

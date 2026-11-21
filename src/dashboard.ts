@@ -26,6 +26,17 @@ export function queries(days: number): Record<string, string> {
   };
 }
 
+// The anonymous side of the founder's analytics: visitors per day (a daily-rotating hash, so days cannot be linked), the sign-in
+// funnel and the pings recognised as automated. All of it is counts; see docs/ANALYTICS.md.
+export function growthQueries(days: number): Record<string, string> {
+  const when = `timestamp > NOW() - INTERVAL '${Math.trunc(days)}' DAY`;
+  return {
+    visitorDays: `SELECT toStartOfInterval(timestamp, INTERVAL '1' DAY) AS day, COUNT(DISTINCT blob6) AS visitors FROM ${TABLE} WHERE blob1 = 'track' AND blob2 = 'view' AND ${when} GROUP BY day ORDER BY day LIMIT 100`,
+    funnel: `SELECT blob2 AS step, SUM(_sample_interval) AS n FROM ${TABLE} WHERE blob1 = 'auth' AND ${when} GROUP BY step LIMIT 10`,
+    bots: `SELECT SUM(_sample_interval) AS n FROM ${TABLE} WHERE blob1 = 'bot' AND ${when}`,
+  };
+}
+
 export interface AnalyticsAccess {
   accountId: string;
   token: string;
@@ -45,9 +56,9 @@ export async function runQuery(sql: string, { accountId, token, fetchImpl = fetc
 }
 
 // A panel whose query fails is reported on the page; the others still load.
-export async function loadRaw(days: number, access: AnalyticsAccess): Promise<RawResults> {
+export async function loadRaw(days: number, access: AnalyticsAccess, set: Record<string, string> = queries(days)): Promise<RawResults> {
   const entries = await Promise.all(
-    Object.entries(queries(days)).map(async ([name, sql]): Promise<[string, Row[] | { error: string }]> => {
+    Object.entries(set).map(async ([name, sql]): Promise<[string, Row[] | { error: string }]> => {
       try {
         return [name, await runQuery(sql, access)];
       } catch (error) {
@@ -178,7 +189,7 @@ function trend(daily: Report['daily']): string {
   return `<svg class="trend" viewBox="0 0 100 ${H}" preserveAspectRatio="none" role="img" aria-label="Requests per day">${cols.join('')}</svg><div class="axis"><span>${esc(daily[0].day)}</span><span>${esc(daily[daily.length - 1].day)}</span></div><p class="legend"><i class="ok"></i> successful <i class="client"></i> client errors (4xx) <i class="server"></i> server errors (5xx)</p>`;
 }
 
-const STYLE = `:root{--bg:#F5F7FA;--card:#fff;--ink:#14202B;--muted:#5B6B7A;--line:#D9E0E7;--accent:#2748D8;--ok:#2F9E6B;--client:#E0A33A;--server:#D64545;color-scheme:light}
+export const STYLE = `:root{--bg:#F5F7FA;--card:#fff;--ink:#14202B;--muted:#5B6B7A;--line:#D9E0E7;--accent:#2748D8;--ok:#2F9E6B;--client:#E0A33A;--server:#D64545;color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#0D141C;--card:#16202B;--ink:#E8EEF4;--muted:#93A2B1;--line:#263341;--accent:#8AA2FF;--ok:#5BC48C;--client:#E0A33A;--server:#FF8A80;color-scheme:dark}}
 body{margin:0;padding:20px 16px 40px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,Segoe UI,sans-serif}
 main{max-width:1000px;margin:0 auto;display:flex;flex-direction:column;gap:18px}

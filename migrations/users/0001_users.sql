@@ -85,3 +85,31 @@ CREATE TABLE dashboard_budget (
   rows_read INTEGER NOT NULL CHECK (rows_read >= 0),
   PRIMARY KEY (day, user_id)
 ) WITHOUT ROWID;
+
+-- Product analytics, kept deliberately small (docs/ANALYTICS.md). One row per person per UTC day on which they were active, with
+-- four small counters. No names, emails, tokens, addresses or question content: only a day number and the opaque internal id.
+-- The foreign key removes a person's rows with their account; idx_activity_user keeps that cascade from scanning the table.
+-- After 13 months the cron folds a day into activity_daily (totals only, no ids) and deletes its per-person rows.
+CREATE TABLE user_activity (
+  day INTEGER NOT NULL,                       -- UTC day number (milliseconds since 1970 / 86,400,000)
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  marks_done INTEGER NOT NULL DEFAULT 0,      -- times the person set a question to Done that day
+  marks_revisit INTEGER NOT NULL DEFAULT 0,
+  companies_tracked INTEGER NOT NULL DEFAULT 0,
+  dashboard_opens INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, user_id)
+) WITHOUT ROWID;
+CREATE INDEX idx_activity_user ON user_activity(user_id);
+
+-- Anonymous daily totals. `registrations` is counted when an account is created, so it survives account deletion; the other
+-- columns are filled when old per-person rows are folded in.
+CREATE TABLE activity_daily (
+  day INTEGER PRIMARY KEY,
+  registrations INTEGER NOT NULL DEFAULT 0,
+  active_users INTEGER NOT NULL DEFAULT 0,
+  marks_done INTEGER NOT NULL DEFAULT 0,
+  marks_revisit INTEGER NOT NULL DEFAULT 0,
+  companies_tracked INTEGER NOT NULL DEFAULT 0,
+  dashboard_opens INTEGER NOT NULL DEFAULT 0,
+  dashboard_users INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;

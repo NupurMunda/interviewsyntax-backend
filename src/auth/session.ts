@@ -1,6 +1,7 @@
 import type { Db } from '../db';
 import type { AuthConfig } from './config';
 import { randomToken, sha256Hex } from './crypto';
+import { recordActive } from '../user/activity';
 
 const DAY_MS = 86_400_000;
 // last_seen_at and the sliding expiry are only rewritten when older than this, so a signed-in page view costs reads, not writes.
@@ -31,6 +32,8 @@ export async function createSession(users: Db, cfg: AuthConfig, now: number, use
     { sql: 'DELETE FROM sessions WHERE id_hash IN (SELECT id_hash FROM sessions WHERE expires_at <= ? LIMIT ?)', params: [now, CLEANUP_BATCH] },
     { sql: 'DELETE FROM oauth_attempts WHERE state_hash IN (SELECT state_hash FROM oauth_attempts WHERE expires_at <= ? LIMIT ?)', params: [now, CLEANUP_BATCH] },
   ]);
+  // Signing in counts as activity. Separate from the batch above on purpose: analytics must never be able to fail a sign-in.
+  await recordActive(users, userId, now).catch(() => undefined);
   return token;
 }
 
@@ -65,10 +68,14 @@ export async function lookupSession(users: Db, cfg: AuthConfig, now: number, tok
   );
   const r = rows[0] as Record<string, unknown> | undefined;
   if (!r) return null;
-  if (now - Number(r.last_seen_at) > TOUCH_AFTER_MS) {
+  const lastSeen = Number(r.last_seen_at);
+  const newDay = Math.floor(now / DAY_MS) !== Math.floor(lastSeen / DAY_MS);
+  if (now - lastSeen > TOUCH_AFTER_MS || newDay) {
     // A failed touch must not fail a request that was already authenticated.
     await users.run('UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE id_hash = ?', [now, expiryFor(cfg, Number(r.created_at), now), idHash]).catch(() => undefined);
   }
+  // First signed-in request of a UTC day: one tiny insert (a no-op if today's row exists) records the person as active. Never fails the request.
+  if (newDay) await recordActive(users, Number(r.user_id), now).catch(() => undefined);
   return {
     idHash,
     userId: Number(r.user_id),

@@ -3,6 +3,7 @@ import { d1Db, type D1Binding } from '../db';
 import { logEvent } from '../deletion';
 import { ledgerKeysFromEnv } from '../ledger';
 import { workersRateLimiter, type RateLimitBinding } from '../rate-limit';
+import { analyticsSink, type AnalyticsBinding } from '../traffic';
 import { authConfigFromEnv } from './config';
 import { createAuthApp } from './routes';
 
@@ -15,6 +16,7 @@ export interface AuthEnv {
   ME_LIMITER?: RateLimitBinding;
   LIST_LIMITER?: RateLimitBinding;
   DASHBOARD_LIMITER?: RateLimitBinding;
+  TRAFFIC?: AnalyticsBinding;
   API_KEY?: string;
   [secret: string]: unknown;
 }
@@ -43,6 +45,7 @@ function build(env: AuthEnv): Built {
           dashboard: env.DASHBOARD_LIMITER ? workersRateLimiter(env.DASHBOARD_LIMITER) : undefined,
         },
         apiKey: env.API_KEY,
+        traffic: env.TRAFFIC ? analyticsSink(env.TRAFFIC) : undefined,
         clientIp: (c: Context) => c.req.header('cf-connecting-ip') ?? 'unknown',
         google: { fetch: (...args) => fetch(...args), now: Date.now },
       }),

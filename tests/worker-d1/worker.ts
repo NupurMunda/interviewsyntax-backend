@@ -4,6 +4,8 @@ import { d1Db, type D1Binding } from '../../src/db';
 import { admitUser, deleteAccount } from '../../src/deletion';
 import { ledgerKeysFromEnv } from '../../src/ledger';
 import { dashboard, pruneTombstones, writeCompany, writeProgress } from '../../src/user/queries';
+import { createUser, recordActive, recordCounts, rollupActivity, RETENTION_DAYS } from '../../src/user/activity';
+import { userMetrics } from '../../src/user/metrics';
 
 interface Env { USERS_DB: D1Binding; DB: D1Binding; [k: string]: unknown }
 const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' } });
@@ -62,6 +64,31 @@ export default {
       await users.run('INSERT INTO users (public_ref, google_sub, created_at, deleting_at) VALUES (?, ?, 1, ?)', ['rc', 'sub-c', ctx.now() - 60_000]);
       await scheduled(env as never, ctx.now);
       return json({ usersLeft: await count(users, 'users'), ledgerContent: await count(content, 'deletion_ledger') });
+    }
+    if (path === '/analytics') {
+      // The analytics SQL on the real D1 engine: the registration counter (changes() inside a batch), counters, the report queries
+      // (strftime, EXISTS, joins), folding old days, and deletion removing the person's rows.
+      const now = ctx.now();
+      const day = Math.floor(now / 86_400_000);
+      await createUser(users, 'ref-an', 'sub-an', now);
+      await createUser(users, 'ref-an2', 'sub-an', now + 1);            // the same Google account again: must not count twice
+      const id = Number((await users.run('SELECT id FROM users WHERE google_sub = ?', ['sub-an']))[0].id);
+      await recordActive(users, id, now);
+      await recordActive(users, id, now);                                  // once per day
+      await recordCounts(users, id, now, { done: 2, revisit: 1, tracked: 1, dashboard: 1 });
+      await recordCounts(users, id, now, { done: 1 });
+      const counters = (await users.run('SELECT marks_done, marks_revisit, companies_tracked, dashboard_opens FROM user_activity WHERE user_id = ?', [id]))[0];
+      const registrations = Number((await users.run('SELECT COALESCE(SUM(registrations), 0) AS n FROM activity_daily WHERE day = ?', [day]))[0].n);
+      const m = await userMetrics(users, now);
+      await users.run('INSERT INTO user_activity (day, user_id, marks_done) VALUES (?, ?, 4)', [day - RETENTION_DAYS - 3, id]);
+      const folded = await rollupActivity(users, now);
+      const old = (await users.run('SELECT active_users, marks_done FROM activity_daily WHERE day = ?', [day - RETENTION_DAYS - 3]))[0];
+      const oldLeft = await count(users, 'user_activity WHERE day < ' + (day - RETENTION_DAYS));
+      const del = await deleteAccount(ctx, id);
+      return json({
+        registrations, counters, folded, old, oldLeft, afterDelete: await count(users, 'user_activity WHERE user_id = ' + id), deleted: del.state,
+        total: m.registrations.total, dauToday: m.active.dauToday, weekly: m.cohorts.weekly.length, monthly: m.cohorts.monthly.length, d1: m.retention.d1.eligible,
+      });
     }
     return new Response('not found', { status: 404 });
   },

@@ -2,8 +2,11 @@ import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 import type { RateLimiter } from './rate-limit';
-import { buildReport, loadRaw, MAX_DAYS, renderHtml, type AnalyticsAccess } from './dashboard';
-import { requestPoint, trackPoint, type TrafficSink } from './traffic';
+import type { Db } from './db';
+import { buildReport, growthQueries, loadRaw, MAX_DAYS, renderHtml, type AnalyticsAccess } from './dashboard';
+import { botPoint, looksAutomated, requestPoint, trackPoint, type TrafficSink } from './traffic';
+import { userMetrics, type UserMetrics } from './user/metrics';
+import { growthFrom, renderUsersHtml, type Growth } from './user/metrics-page';
 import { StoreUnavailableError, type CompanyRef, type DataStore } from './store/types';
 
 export interface AppConfig {
@@ -13,7 +16,8 @@ export interface AppConfig {
   clientIp(c: Context): string;
   traffic?: TrafficSink;
   // The password-protected traffic dashboard at /admin. Leave it out and the route does not exist.
-  admin?: { password: string; analytics?: AnalyticsAccess };
+  // `users` (the users database) adds the founder-only account report at /admin/users and /admin/users.json.
+  admin?: { password: string; analytics?: AnalyticsAccess; users?: Db };
 }
 
 // Compares two secrets without leaking, through timing, how many leading characters matched.
@@ -40,6 +44,7 @@ function basicPassword(header: string | undefined): string | null {
 
 const adminQuery = z.object({ days: z.coerce.number().int().min(1).max(MAX_DAYS).default(7) }).strict();
 const ADMIN_CACHE_MS = 60_000;
+const ADMIN_USERS_CACHE_MS = 300_000;
 const ADMIN_HEADERS = {
   'Cache-Control': 'no-store',
   'X-Robots-Tag': 'noindex',
@@ -238,6 +243,12 @@ export function createApp(store: DataStore, config: AppConfig) {
   // The browser reports what visitors did, because the CDN answers most repeat views without reaching us.
   v1.get('/ping', async (c) => {
     const event = parse(c, trackQuery);
+    // Programs that only fetch pages are counted apart and never become a visitor. Behind the site's proxy the browser's user agent
+    // arrives as x-client-ua; without a proxy it is the request's own.
+    if (looksAutomated(config.apiKey ? c.req.header('x-client-ua') : c.req.header('user-agent'))) {
+      config.traffic?.write(botPoint());
+      return c.json({ data: { ok: true }, meta: {} });
+    }
     const visitor = await visitorId(rateLimitKey(c), new Date().toISOString().slice(0, 10), config.apiKey ?? '');
     console.log(JSON.stringify({ event: 'track', ...event, visitor }));
     config.traffic?.write(trackPoint(event, visitor));
@@ -251,14 +262,16 @@ export function createApp(store: DataStore, config: AppConfig) {
     const route = c.req.matchedRoutes.map((r) => r.path).filter((p) => !p.endsWith('*')).at(-1) ?? 'unmatched';
     const ms = Date.now() - started;
     console.log(JSON.stringify({ event: 'request', method: c.req.method, route, status: c.res.status, ms }));
-    if (route !== '/admin') config.traffic?.write(requestPoint(route, c.req.method, c.res.status, ms));
+    if (!route.startsWith('/admin')) config.traffic?.write(requestPoint(route, c.req.method, c.res.status, ms));
   });
 
   app.route('/v1', v1);
 
   // Live traffic dashboard. Outside /v1 (so the API key and CORS rules do not apply) and not reachable through the site's proxy.
   const adminPages = new Map<number, { at: number; html: string }>();
-  app.get('/admin', async (c) => {
+  // Everything under /admin: off unless configured (404), rate limited per address, password required, no caching anywhere.
+  type Admin = NonNullable<AppConfig['admin']>;
+  async function adminGate(c: Context, defaultDays: number): Promise<{ admin: Admin; days: number } | Response> {
     const admin = config.admin;
     if (!admin) return c.json({ error: { code: 'not_found', message: 'route not found' } }, 404);
     const { allowed, retryAfter } = await config.rateLimiter.check(`admin:${config.clientIp(c)}`);
@@ -269,8 +282,42 @@ export function createApp(store: DataStore, config: AppConfig) {
     }
     const parsed = adminQuery.safeParse(Object.fromEntries(new URL(c.req.url).searchParams));
     if (!parsed.success) return c.json({ error: { code: 'bad_request', message: 'days must be a whole number from 1 to 90' } }, 400, ADMIN_HEADERS);
+    return { admin, days: c.req.query('days') === undefined ? defaultDays : parsed.data.days };
+  }
+
+  // Account analytics (aggregates only): the users database is read at most once per ADMIN_USERS_CACHE_MS, and only when this is opened.
+  const usersReport = new Map<number, { at: number; metrics: UserMetrics; growth: Growth }>();
+  async function loadUsersReport(admin: Admin, days: number) {
+    const hit = usersReport.get(days);
+    if (hit && Date.now() - hit.at < ADMIN_USERS_CACHE_MS) return hit;
+    const [metrics, raw] = await Promise.all([
+      userMetrics(admin.users as Db, Date.now()),
+      admin.analytics ? loadRaw(days, admin.analytics, growthQueries(days)) : Promise.resolve({ visitorDays: { error: 'not configured' }, funnel: { error: 'not configured' }, bots: { error: 'not configured' } }),
+    ]);
+    const entry = { at: Date.now(), metrics, growth: growthFrom(raw) };
+    usersReport.set(days, entry);
+    return entry;
+  }
+  app.get('/admin/users', async (c) => {
+    const gate = await adminGate(c, 30);
+    if (gate instanceof Response) return gate;
+    if (!gate.admin.users) return c.json({ error: { code: 'not_found', message: 'route not found' } }, 404);
+    const r = await loadUsersReport(gate.admin, gate.days);
+    return c.html(renderUsersHtml(r.metrics, r.growth, { days: gate.days, periods: [7, 30, 90] }), 200, ADMIN_HEADERS);
+  });
+  app.get('/admin/users.json', async (c) => {
+    const gate = await adminGate(c, 30);
+    if (gate instanceof Response) return gate;
+    if (!gate.admin.users) return c.json({ error: { code: 'not_found', message: 'route not found' } }, 404);
+    const r = await loadUsersReport(gate.admin, gate.days);
+    return c.json({ metrics: r.metrics, anonymous: r.growth }, 200, ADMIN_HEADERS);
+  });
+
+  app.get('/admin', async (c) => {
+    const gate = await adminGate(c, 7);
+    if (gate instanceof Response) return gate;
+    const { admin, days } = gate;
     if (!admin.analytics) return c.text('The dashboard is not configured: the Analytics Engine token is missing.', 503, ADMIN_HEADERS);
-    const { days } = parsed.data;
     const cached = adminPages.get(days);
     const html = cached && Date.now() - cached.at < ADMIN_CACHE_MS
       ? cached.html

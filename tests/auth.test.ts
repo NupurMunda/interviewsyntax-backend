@@ -10,6 +10,7 @@ import { sqliteDb } from '../src/db-sqlite';
 import { deleteAccount } from '../src/deletion';
 import { memoryRateLimiter } from '../src/rate-limit';
 import { StoreUnavailableError } from '../src/store/types';
+import type { TrafficPoint, TrafficSink } from '../src/traffic';
 
 const sql = (p: string) => readFileSync(new URL(`../migrations/${p}`, import.meta.url), 'utf8');
 const ORIGIN = 'https://interviewsyntax.example';
@@ -68,7 +69,7 @@ function fakeGoogle() {
   return g;
 }
 
-function setup(overrides: { limit?: number; strict?: number; env?: Record<string, string> } = {}) {
+function setup(overrides: { limit?: number; strict?: number; env?: Record<string, string>; traffic?: TrafficSink } = {}) {
   const d = mkdtempSync(join(tmpdir(), 'iw-auth-'));
   const users = sqliteDb(join(d, 'u.db'));
   const content = sqliteDb(join(d, 'c.db'));
@@ -78,7 +79,7 @@ function setup(overrides: { limit?: number; strict?: number; env?: Record<string
   const cfg = authConfigFromEnv({ ...ENV, ...overrides.env });
   const app = createAuthApp({
     users, content, keys: { current: 1, keys: { 1: LEDGER_KEY } }, cfg, rateLimiter: memoryRateLimiter(overrides.limit ?? 1_000_000), strictLimiter: overrides.strict === undefined ? undefined : memoryRateLimiter(overrides.strict),
-    clientIp: () => '203.0.113.9', google: { fetch: google.fetch, now: () => clock }, now: () => clock,
+    clientIp: () => '203.0.113.9', google: { fetch: google.fetch, now: () => clock }, now: () => clock, traffic: overrides.traffic,
   });
   return { app, users, content, google, cfg };
 }
@@ -585,5 +586,62 @@ describe('logs', () => {
     await callback(e, b, { cookie: 'x' });
     expect(lines.length).toBeGreaterThan(0);
     for (const l of lines) for (const secret of [token, 'sub-1001', 'ada@example.com', 'Ada', b.state, b.nonce, SECRET, LEDGER_KEY, CLIENT_ID]) expect(l).not.toContain(secret);
+  });
+});
+
+describe('sign-in funnel and registration counts', () => {
+  const collect = () => {
+    const points: TrafficPoint[] = [];
+    return { points, sink: { write: (p: TrafficPoint) => void points.push(p) } as TrafficSink, steps: () => points.map((p) => `${p.blobs[0]}:${p.blobs[1]}`) };
+  };
+
+  it('counts start, complete and new for a first sign-in, and registers the account once, active that day', async () => {
+    const t = collect();
+    const e = setup({ traffic: t.sink });
+    await signIn(e);
+    expect(t.steps()).toEqual(['auth:start', 'auth:complete', 'auth:new']);
+    expect(e.users.raw.prepare('SELECT day, registrations FROM activity_daily').all()).toEqual([{ day: Math.floor(clock / DAY), registrations: 1 }]);
+    expect(e.users.raw.prepare('SELECT COUNT(*) AS n FROM user_activity').get()).toEqual({ n: 1 });
+  });
+
+  it('counts a returning sign-in as complete but not new, and does not register again', async () => {
+    const t = collect();
+    const e = setup({ traffic: t.sink });
+    await signIn(e);
+    t.points.length = 0;
+    clock += 3 * DAY;
+    await signIn(e);
+    expect(t.steps()).toEqual(['auth:start', 'auth:complete']);
+    expect(e.users.raw.prepare('SELECT SUM(registrations) AS n FROM activity_daily').get()).toEqual({ n: 1 });
+    expect(e.users.raw.prepare('SELECT COUNT(*) AS n FROM user_activity').get()).toEqual({ n: 2 });   // active on two different days
+  });
+
+  it('counts cancelling at Google and failures separately, and a replayed callback neither completes nor registers twice', async () => {
+    const t = collect();
+    const e = setup({ traffic: t.sink });
+    const cancelled = await begin(e);
+    await callback(e, cancelled, { query: `error=access_denied&state=${cancelled.state}` });
+    const bad = await begin(e);
+    await callback(e, bad, { token: await mint(claims(bad.nonce), { badSignature: true }) });
+    const ok = await begin(e);
+    await callback(e, ok);
+    await callback(e, ok);                                    // replay
+    expect(t.steps()).toEqual(['auth:start', 'auth:cancelled', 'auth:start', 'auth:failed', 'auth:start', 'auth:complete', 'auth:new', 'auth:failed']);
+    expect(e.users.raw.prepare('SELECT SUM(registrations) AS n FROM activity_daily').get()).toEqual({ n: 1 });
+  });
+
+  it('carries no identity, and a failing sink or missing counting table never affects a sign-in', async () => {
+    const t = collect();
+    const e = setup({ traffic: t.sink });
+    await signIn(e);
+    const text = JSON.stringify(t.points);
+    for (const secret of ['sub-1001', 'ada@example.com', 'Ada', '203.0.113.9']) expect(text).not.toContain(secret);
+
+    const broken = setup({ traffic: { write: () => { throw new Error('analytics down'); } } });
+    broken.users.raw.exec('DROP TABLE activity_daily; DROP TABLE user_activity;');
+    const { res, token } = await signIn(broken);
+    expect(res.status).toBe(302);
+    expect(token).toBeTruthy();
+    expect(row(broken.users, 'SELECT COUNT(*) n FROM users').n).toBe(1);
   });
 });

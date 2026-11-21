@@ -15,6 +15,7 @@ IDP_BASE = "http://127.0.0.1:8812/__idp"
 GOOGLE_CLIENT_ID = "e2e-client-id.apps.test"
 GOOGLE_CLIENT_SECRET = "e2e-client-secret"
 API_KEY = "e2e-real-proxy-key"
+ADMIN_PASSWORD = "e2e-admin-password"   # throwaway test value: opens /admin/users on this local Worker only
 ALLOWED_ORIGIN = "http://127.0.0.1:8812"
 LEDGER_KEY_V1 = "test-only-key-0123456789-0123456789-abcdef"
 LEDGER_KEY_CURRENT = "1"

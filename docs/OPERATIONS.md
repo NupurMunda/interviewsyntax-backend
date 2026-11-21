@@ -92,6 +92,8 @@ How exact it is: **a soft cap, never a guarantee.** The reservation uses an esti
 
 ## Capacity
 
+Product analytics adds one row written per mark, tracked company or dashboard open (a counter next to the write that already happens) and about two rows per active person per day; page loads read nothing extra. The report at `/admin/users` reads only when opened. Arithmetic and limits: `ANALYTICS.md`.
+
 The dashboard's question totals come from the `content_totals` table that the KB export fills (four rows) instead of a scan of every question; `ops/refresh-content-totals.sql` recounts them after any hand edit of the content tables. A database loaded before this existed falls back to the live count.
 
 Measured locally with `scripts/load-test.mjs` (`LOAD-TEST-RESULTS.md`): a progress write reads about 8 rows and writes 1; a signed-in page's progress and company reads are cheap for light accounts (28 rows) and proportional to what was marked for heavy ones (about 4,100 rows for all 4,075 questions). **The dashboard is the expensive request**: about 6,600 rows read for a person with 25 marked questions and about 113,000 for someone who marked everything, because each done question is joined to every company that asks it.

@@ -4,6 +4,8 @@ import type { Db } from '../db';
 import { admitUser, logEvent, type Ctx } from '../deletion';
 import type { LedgerKeys } from '../ledger';
 import type { RateLimiter } from '../rate-limit';
+import { authPoint, type AuthStep, type TrafficSink } from '../traffic';
+import { createUser } from '../user/activity';
 import { StoreUnavailableError } from '../store/types';
 import type { AuthConfig } from './config';
 import { randomToken, sameSecret, sha256Hex } from './crypto';
@@ -27,6 +29,8 @@ export interface AuthDeps {
   };
   apiKey?: string;
   clientIp(c: Context): string;
+  // Anonymous sign-in funnel counts (start, complete, new, cancelled, failed); optional, and a failure here never affects a sign-in.
+  traffic?: TrafficSink;
   google: GoogleDeps;
   now?: () => number;
 }
@@ -96,8 +100,10 @@ export function createAuthApp(deps: AuthDeps) {
   const clear = (c: Context, name: string) => deleteCookie(c, name, { path: '/', secure: cfg.secureCookies });
   const unavailable = (c: Context) => c.json({ error: { code: 'unavailable', message: 'sign-in is temporarily unavailable' } }, 503);
   const forbidden = (c: Context) => c.json({ error: { code: 'forbidden', message: 'cross-origin request refused' } }, 403);
+  const funnel = (step: AuthStep) => { try { deps.traffic?.write(authPoint(step)); } catch { /* never affects a sign-in */ } };
   const fail = (c: Context, code: string, reason: string) => {
     logEvent('auth_failed', { reason });
+    funnel(reason === 'google_error' && code === 'denied' ? 'cancelled' : 'failed');
     clear(c, cfg.cookies.oauth);
     return c.redirect(`${cfg.publicOrigin}/?auth_error=${ERRORS.has(code) ? code : 'invalid'}`, 302);
   };
@@ -122,7 +128,9 @@ export function createAuthApp(deps: AuthDeps) {
 
   app.get('/v1/auth/google', async (c) => {
     try {
-      return c.redirect(await startAttempt(c, 'login', safeNext(c.req.query('next'))), 302);
+      const target = await startAttempt(c, 'login', safeNext(c.req.query('next')));
+      funnel('start');
+      return c.redirect(target, 302);
     } catch {
       logEvent('auth_failed', { reason: 'start_unavailable' });
       return unavailable(c);
@@ -170,7 +178,7 @@ export function createAuthApp(deps: AuthDeps) {
       if (admission.admit === 'existing') {
         userId = admission.userId;
       } else {
-        await users.run('INSERT INTO users (public_ref, google_sub, created_at) VALUES (?, ?, ?) ON CONFLICT (google_sub) DO NOTHING', [randomToken(16), identity.sub, now()]);
+        await createUser(users, randomToken(16), identity.sub, now());
         const created = (await users.run('SELECT id FROM users WHERE google_sub = ? AND deleting_at IS NULL', [identity.sub]))[0];
         if (!created) return fail(c, 'deleting', 'blocked_after_create');
         userId = Number(created.id);
@@ -178,6 +186,8 @@ export function createAuthApp(deps: AuthDeps) {
       const token = await createSession(users, cfg, now(), userId, identity.name, identity.email);
       setCookie(c, cfg.cookies.session, token, cookieOptions(cfg.sessionAbsoluteDays * 86_400));
       logEvent('auth_ok', { intent: 'login', newUser: admission.admit === 'new' });
+      funnel('complete');
+      if (admission.admit === 'new') funnel('new');
       return c.redirect(`${cfg.publicOrigin}${attempt.next_path}`, 302);
     } catch (e) {
       if (e instanceof AuthError) return fail(c, e.code, e.reason.replace(/[^a-z0-9 _-]/gi, '').slice(0, 40).replace(/ /g, '_'));

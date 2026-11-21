@@ -36,6 +36,7 @@ Order matters: backend first (nothing changes for visitors while the flag is off
 - [ ] Rollback rehearsed once: set both flags off, confirm the Sign in button disappears and public pages are unaffected, set them on again.
 
 ## F. First days
+- [ ] Analytics: `ADMIN_PASSWORD` set; `/admin/users` answers 401 without the password and shows the people report with it; the same path through the site does not reach it; the privacy page's activity-record wording was read and approved (`ANALYTICS.md`, "Owner decisions still open").
 - [ ] Daily for the first week: alert query and `ops/sessions-status.sql` (`OPERATIONS.md`), `auth_failed` reasons, D1 rows read vs the load-test numbers.
 - [ ] Time Travel restore procedure (`DELETION-RECOVERY.md`) rehearsed once on scratch databases.
 - [ ] `ROADMAP.md` updated: sign-in live, what remains.

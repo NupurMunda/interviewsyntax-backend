@@ -4,6 +4,7 @@ import { analyticsSink, type AnalyticsBinding } from './traffic';
 import { d1Store, type D1Like } from './store/d1';
 import { scheduled, type CronEnv } from './cron';
 import { handleAuth, isAuthPath, type AuthEnv } from './auth';
+import { d1Db, type D1Binding } from './db';
 
 interface Env {
   DB: D1Like;
@@ -15,6 +16,7 @@ interface Env {
   CF_ANALYTICS_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
   AUTH_ENABLED?: string;
+  USERS_DB?: D1Binding;
 }
 
 let app: ReturnType<typeof createApp> | undefined;
@@ -29,7 +31,12 @@ export default {
       rateLimiter: workersRateLimiter(env.RATE_LIMITER),
       traffic: env.TRAFFIC ? analyticsSink(env.TRAFFIC) : undefined,
       admin: env.ADMIN_PASSWORD
-        ? { password: env.ADMIN_PASSWORD, analytics: env.CF_ANALYTICS_TOKEN && env.CF_ACCOUNT_ID ? { accountId: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN } : undefined }
+        ? {
+            password: env.ADMIN_PASSWORD,
+            analytics: env.CF_ANALYTICS_TOKEN && env.CF_ACCOUNT_ID ? { accountId: env.CF_ACCOUNT_ID, token: env.CF_ANALYTICS_TOKEN } : undefined,
+            // The account report exists only once sign-in is on and its database is bound.
+            users: env.AUTH_ENABLED === 'true' && env.USERS_DB ? d1Db(env.USERS_DB) : undefined,
+          }
         : undefined,
       clientIp: (c) => c.req.header('cf-connecting-ip') ?? 'unknown',
     });

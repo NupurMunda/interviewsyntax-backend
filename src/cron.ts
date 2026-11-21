@@ -3,6 +3,7 @@ import { reconcile, logEvent } from './deletion';
 import { pruneTombstones } from './user/queries';
 import { purgeExpired } from './auth/session';
 import { pruneBudget } from './user/budget';
+import { rollupActivity } from './user/activity';
 import { ledgerKeysFromEnv } from './ledger';
 import type { AnalyticsBinding } from './traffic';
 
@@ -24,6 +25,12 @@ export async function scheduled(env: CronEnv, now: () => number = Date.now) {
   } catch {
     logEvent('purge_failed');
     try { env.TRAFFIC?.writeDataPoint({ indexes: ['deletion'], blobs: ['alert', 'purge_failed', '', '', '', ''], doubles: [0, 0] }); } catch { /* never fails the cron */ }
+  }
+  // Folds per-person activity older than 13 months into anonymous daily totals. Independent and best effort: analytics never blocks the rest.
+  try {
+    logEvent('activity_rolled_up', { days: await rollupActivity(d1Db(env.USERS_DB), now()) });
+  } catch {
+    logEvent('activity_rollup_failed');
   }
   try {
     const keys = ledgerKeysFromEnv(env as Record<string, string | undefined>);

@@ -67,6 +67,8 @@ Rate limiting: the public API is 60 requests/min per IP: in memory locally, the 
 
 ## Traffic dashboard
 
+The founder-only **people report** (registrations, DAU/WAU/MAU, retention, cohorts, sign-in funnel; aggregates only) is at `/admin/users`, behind the same password. How it is measured, kept and priced: `docs/ANALYTICS.md`. `npm run analytics:sample` previews it with invented people.
+
 Every request and every usage event is also written to Cloudflare Analytics Engine (dataset `interviewsyntax_traffic`, kept 90 days; the layout is documented in `src/traffic.ts`). Nothing identifying is stored. A failed write never affects a response.
 
 The dashboard (`src/dashboard.ts`) shows success and failure rate, the most used APIs with their failure rate, requests per day, median and slowest-5% response time, the most clicked companies, round types, pages, unique visitors and failures the browser saw.

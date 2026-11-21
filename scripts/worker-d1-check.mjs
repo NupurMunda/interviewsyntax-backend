@@ -51,6 +51,12 @@ try {
 
   const c = await get('/cron');
   check('scheduled() resumes an incomplete deletion', c.usersLeft === 4 && c.ledgerContent === 2);
+  const an = await get('/analytics');
+  check('registration counted once on D1 even when created twice (changes() inside a batch works)', an.registrations === 1 && an.total === 1);
+  check('activity counters add up on D1, one row per person per day', an.counters.marks_done === 3 && an.counters.marks_revisit === 1 && an.counters.companies_tracked === 1 && an.counters.dashboard_opens === 1 && an.dauToday === 1);
+  check('the report queries (strftime, EXISTS, joins) run on D1', an.weekly >= 1 && an.monthly >= 1 && typeof an.d1 === 'number');
+  check('days older than 13 months are folded into anonymous totals on D1 and their per-person rows deleted', an.folded === 1 && an.old.active_users === 1 && an.old.marks_done === 4 && an.oldLeft === 0);
+  check('account deletion removes the activity rows on D1 (foreign key cascade)', an.deleted === 'complete' && an.afterDelete === 0);
 } finally {
   await stopTree(server);
   await new Promise((r) => setTimeout(r, 2000));
