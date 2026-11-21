@@ -287,21 +287,24 @@ describe('dashboard', () => {
   it('counts done and revisit against public totals, per type and per company', async () => {
     const e = setup(); const p = await person(e);
     for (const [id, s] of [[3, 'done'], [4, 'done'], [5, 'done'], [6, 'revisit'], [1, 'done'], [11, 'done'], [12, 'revisit']] as const) await put(e, p, id, s, 0);
+    expect((await dash(e, p)).companies).toEqual([]); // progress alone adds no company: only tracked companies are listed
+    await putCompany(e, p, 'acme', true, 0); await putCompany(e, p, 'globex', true, 0);
     const d = await dash(e, p);
     expect(d.totals).toEqual({ company_dsa: { done: 3, revisit: 1, total: 8 }, ai: { done: 1, revisit: 0, total: 2 }, system_design: { done: 1, revisit: 1, total: 2 } });
     const acme = d.companies.find((c: any) => c.slug === 'acme');
-    expect(acme).toMatchObject({ name: expect.any(String), tracked: false, dsa: { done: 3, revisit: 1, total: stat(e, 'acme').dsa } });
+    expect(acme).toMatchObject({ name: expect.any(String), tracked: true, dsa: { done: 3, revisit: 1, total: stat(e, 'acme').dsa } });
     expect(acme.ai.done).toBe(1);
     expect(acme.hld).toEqual({ done: 1, revisit: 1, total: stat(e, 'acme').hld });
-    expect(d.companies.map((c: any) => c.slug)).toEqual(['acme', 'globex']); // companies that have progress; initech has none
+    expect(d.companies.map((c: any) => c.slug)).toEqual(['acme', 'globex']); // the tracked ones; initech is not tracked
   });
 
   it('company totals match the public API (so the type-to-category mapping cannot drift)', async () => {
     const e = setup(); const p = await person(e);
-    await put(e, p, 3, 'done', 0);
+    await put(e, p, 3, 'done', 0); await putCompany(e, p, 'acme', true, 0);
     const publicApp = createApp(sqliteStore(fixture), { allowedOrigin: 'http://x', rateLimiter: memoryRateLimiter(1_000_000), clientIp: () => '1.1.1.1' });
     const list = await (await publicApp.request('/v1/companies')).json() as any;
     const d = await dash(e, p);
+    expect(d.companies.length).toBeGreaterThan(0);
     for (const c of d.companies) {
       const pub = list.data.find((x: any) => x.slug === c.slug);
       expect([c.dsa.total, c.hld.total, c.ai.total]).toEqual([pub.counts.dsa, pub.counts.hld, pub.counts.ai]);
@@ -322,22 +325,26 @@ describe('dashboard', () => {
     expect(rows(e, 'SELECT COUNT(*) n FROM user_progress')).toEqual([{ n: 5 }]); // nothing was deleted
   });
 
-  it('shows tracked companies even with no progress, and applies the hide / reappear rule', async () => {
+  it('lists only tracked companies, with or without progress; untracking removes one', async () => {
     const e = setup(); const p = await person(e);
     await putCompany(e, p, 'initech', true, 0);
     expect((await dash(e, p)).companies.map((c: any) => [c.slug, c.tracked, c.dsa.done])).toEqual([['initech', true, 0]]);
-    await put(e, p, 3, 'done', 0);
-    clock += 1000; await putCompany(e, p, 'acme', false, 0); // explicitly hidden after the progress
-    expect((await dash(e, p)).companies.map((c: any) => c.slug)).toEqual(['globex', 'initech']);
-    clock += 1000; await put(e, p, 4, 'done', 0); // new progress after the hide: acme returns, still not "tracked"
-    const again = (await dash(e, p)).companies;
-    expect(again.map((c: any) => [c.slug, c.tracked])).toEqual([['acme', false], ['globex', false], ['initech', true]]);
+    await put(e, p, 3, 'done', 0); // acme and globex now have progress, but are not tracked
+    const marked = await dash(e, p);
+    expect(marked.companies.map((c: any) => c.slug)).toEqual(['initech']);
+    expect(marked.totals.company_dsa.done).toBe(1); // the mark still counts in the totals
+    await putCompany(e, p, 'acme', true, 0);
+    expect((await dash(e, p)).companies.map((c: any) => [c.slug, c.dsa.done])).toEqual([['acme', 1], ['initech', 0]]);
+    clock += 1000; await putCompany(e, p, 'acme', false, 1);
+    expect((await dash(e, p)).companies.map((c: any) => c.slug)).toEqual(['initech']);
+    clock += 1000; await put(e, p, 4, 'done', 0); // new progress does not bring an untracked company back
+    expect((await dash(e, p)).companies.map((c: any) => c.slug)).toEqual(['initech']);
   });
 
   it('counts a question once per company even when it is linked in several time windows', async () => {
     const e = setup(); const p = await person(e);
     e.content.raw.exec(`INSERT INTO company_resources (company_id, resource_id, "window", frequency) SELECT DISTINCT company_id, resource_id, 'extra-window', 1 FROM company_resources WHERE resource_id = 3`);
-    await put(e, p, 3, 'done', 0);
+    await put(e, p, 3, 'done', 0); await putCompany(e, p, 'acme', true, 0);
     const acme = (await dash(e, p)).companies.find((c: any) => c.slug === 'acme');
     expect(acme.dsa.done).toBe(1);
   });
@@ -400,6 +407,8 @@ describe('large dashboards', () => {
         if (status === 'done') x[c === 'leetcode' ? 'dsa' : c === 'ai' ? 'ai' : 'hld']++;
       }
     }
+    const track = e.users.raw.prepare(`INSERT INTO user_companies (user_id, company_slug, tracked, rev, last_op, updated_at) VALUES (?, ?, 1, 1, 'o', ?)`);
+    for (let c = 1; c <= 400; c++) track.run(p.id, `co-${c}`, clock); // tracks every company, so the whole breakdown is compared
     e.users.raw.exec('COMMIT');
     e.users.calls = 0; e.content.calls = 0; e.content.log.length = 0;
     const t0 = performance.now();

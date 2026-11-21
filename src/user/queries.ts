@@ -171,20 +171,16 @@ export async function dashboard(users: Db, content: Db, userId: number, now: num
   if (!agg.byCompany.size && !explicit.size) return result;
 
   const directory = await companyDirectory(content, now);
-  const wanted = new Set<number>(agg.byCompany.keys());
-  for (const slug of explicit.keys()) { const c = directory.bySlug.get(slug); if (c) wanted.add(c.id); }
+  // Only the companies the person tracks are listed. Marks in other companies still count in the totals above.
+  const wanted = new Set<number>();
+  for (const [slug, row] of explicit) { const c = row.tracked ? directory.bySlug.get(slug) : undefined; if (c) wanted.add(c.id); }
 
   for (const id of wanted) {
     const c = directory.byId.get(id);
     if (!c) continue; // a company without a statistics row is not shown anywhere
-    const row = explicit.get(c.slug);
     const found = agg.byCompany.get(id);
-    const last = found?.last;
-    // On the dashboard if tracked, or if there is progress the person has not explicitly hidden since.
-    const visible = row ? row.tracked || (last !== undefined && last > row.updatedAt) : last !== undefined;
-    if (!visible) continue;
     const per = (t: number, total: number): Counts => ({ done: found?.n.get(t * 10 + 1) ?? 0, revisit: found?.n.get(t * 10 + 2) ?? 0, total });
-    result.companies.push({ slug: c.slug, name: c.name, tracked: !!row?.tracked, dsa: per(0, c.dsa), hld: per(2, c.hld), ai: per(1, c.ai) });
+    result.companies.push({ slug: c.slug, name: c.name, tracked: true, dsa: per(0, c.dsa), hld: per(2, c.hld), ai: per(1, c.ai) });
   }
   result.companies.sort((a, b) => nameOrder(a.name, b.name));
   return result;
