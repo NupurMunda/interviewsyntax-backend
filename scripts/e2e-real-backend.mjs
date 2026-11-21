@@ -16,7 +16,7 @@ const production = process.env.E2E_LIMITS === 'production';
 const config = production ? join(root, 'tests/e2e-real/wrangler.production-limits.toml') : baseConfig;
 // Each binding's production value (keep in step with wrangler.toml); the test file raises them for browser tests.
 const PRODUCTION = { RATE_LIMITER: 60, AUTH_LIMITER: 30, ME_LIMITER: 240, LIST_LIMITER: 30, DASHBOARD_LIMITER: 10 };
-if (production) writeFileSync(config, Object.entries(PRODUCTION).reduce((text, [name, limit]) => text.replace(new RegExp(String.raw`(name = "${name}"[^\[]*?limit = )\d+`), `$1${limit}`), readFileSync(baseConfig, 'utf8').replace(/^DASHBOARD_\w+_DAILY_ROWS.*\n/gm, '')));
+if (production) writeFileSync(config, Object.entries(PRODUCTION).reduce((text, [name, limit]) => text.replace(new RegExp(String.raw`(name = "${name}"[^\[]*?limit = )\d+`), `$1${limit}`), readFileSync(baseConfig, 'utf8').replace(/^DASHBOARD_\w+_DAILY_ROWS.*\r?\n/gm, '')));
 const port = Number(process.argv[2] ?? 8811);
 const state = mkdtempSync(join(tmpdir(), 'iw-e2e-'));
 const run = (...a) => runWrangler([...a, '--config', config, '--local', '--persist-to', state], { cwd: root });
