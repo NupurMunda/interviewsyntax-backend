@@ -178,20 +178,45 @@ async function hasResourceCompanies(content: Db, now: number): Promise<boolean> 
 }
 
 // One row read per marked question: its kind and the ids of the companies that ask it were worked out when the content was loaded.
+// The counting is the hot loop of a heavy account (about 40,000 company ids for someone who marked everything), and Workers Free
+// allows 10 ms of CPU per request, so it counts in flat typed arrays indexed by company id instead of allocating maps per company.
 async function aggregateFast(content: Db, IT: string, items: string): Promise<Aggregate> {
   const rows = await content.run(
     `${IT} SELECT it.t AS t, it.s AS s, it.u AS u, rc.company_ids AS company_ids FROM it JOIN resource_companies rc ON rc.resource_id = it.id AND rc.type_code = it.t`, [items]);
   const agg: Aggregate = { byType: new Map(), byCompany: new Map() };
-  for (const r of rows) {
-    const key = Number(r.t) * 10 + Number(r.s);
-    const u = Number(r.u);
-    add(agg.byType, key);
-    for (const id of JSON.parse(String(r.company_ids)) as number[]) {
-      const entry = agg.byCompany.get(id) ?? { n: new Map<number, number>(), last: 0 };
-      add(entry.n, key);
-      if (u > entry.last) entry.last = u;
-      agg.byCompany.set(id, entry);
+  const SLOTS = 6; // per company: kind 0..2 x status done/revisit
+  let capacity = 1024;
+  let counts = new Int32Array(capacity * SLOTS);
+  let last = new Float64Array(capacity);
+  const byType = new Int32Array(SLOTS);
+  const grow = (id: number) => {
+    while (capacity <= id) capacity *= 2;
+    const c = new Int32Array(capacity * SLOTS); c.set(counts); counts = c;
+    const l = new Float64Array(capacity); l.set(last); last = l;
+  };
+  let top = -1;
+  // One parse for every marked question's company list (one native call instead of thousands).
+  const lists = JSON.parse(`[${rows.map((r) => r.company_ids as string).join(',')}]`) as number[][];
+  for (let row = 0; row < rows.length; row++) {
+    const r = rows[row];
+    const t = r.t as number;
+    const slot = t * 2 + (r.s as number) - 1;
+    const u = r.u as number;
+    byType[slot]++;
+    const ids = lists[row];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (id >= capacity) grow(id);
+      counts[id * SLOTS + slot]++;
+      if (u > last[id]) last[id] = u;
+      if (id > top) top = id;
     }
+  }
+  for (let slot = 0; slot < SLOTS; slot++) if (byType[slot]) agg.byType.set(Math.floor(slot / 2) * 10 + (slot % 2) + 1, byType[slot]);
+  for (let id = 0; id <= top; id++) {
+    const n = new Map<number, number>();
+    for (let slot = 0; slot < SLOTS; slot++) if (counts[id * SLOTS + slot]) n.set(Math.floor(slot / 2) * 10 + (slot % 2) + 1, counts[id * SLOTS + slot]);
+    if (n.size) agg.byCompany.set(id, { n, last: last[id] }); // none of the marks touched a company that has no counts
   }
   return agg;
 }

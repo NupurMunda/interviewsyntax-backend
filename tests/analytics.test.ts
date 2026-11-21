@@ -434,6 +434,21 @@ describe('automated traffic is set aside', () => {
     expect(points.find((p) => p.blobs[0] === 'bot')!.blobs.join('')).toBe('botping');   // no visitor hash, nothing else
   });
 
+  it('writes ONE analytics point per successful ping (not a request point as well), and still records a failed ping and every other request', async () => {
+    const points: TrafficPoint[] = [];
+    const a = createApp(sqliteStore(fixture), { ...base, apiKey: 'api-key', traffic: { write: (p) => void points.push(p) } });
+    const headers = { 'x-api-key': 'api-key', 'x-client-ua': BROWSERS[0] };
+    await a.request('/v1/ping?kind=view&page=home', { headers });
+    await a.request('/v1/ping?kind=view&page=home', { headers: { ...headers, 'x-client-ua': BOTS[0] } });
+    expect(points.map((p) => p.blobs[0])).toEqual(['track', 'bot']);
+    points.length = 0;
+    expect((await a.request('/v1/ping?kind=nonsense', { headers })).status).toBe(400);
+    expect(points.map((p) => [p.blobs[0], p.blobs[1], p.doubles[0]])).toEqual([['request', '/v1/ping', 400]]);
+    points.length = 0;
+    expect((await a.request('/v1/companies', { headers })).status).toBe(200);
+    expect(points.map((p) => [p.blobs[0], p.blobs[1]])).toEqual([['request', '/v1/companies']]);
+  });
+
   it('uses the request\'s own user agent when there is no proxy', async () => {
     const points: TrafficPoint[] = [];
     const a = createApp(sqliteStore(fixture), { ...base, traffic: { write: (p) => void points.push(p) } });

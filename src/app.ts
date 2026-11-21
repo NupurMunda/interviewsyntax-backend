@@ -262,7 +262,10 @@ export function createApp(store: DataStore, config: AppConfig) {
     const route = c.req.matchedRoutes.map((r) => r.path).filter((p) => !p.endsWith('*')).at(-1) ?? 'unmatched';
     const ms = Date.now() - started;
     console.log(JSON.stringify({ event: 'request', method: c.req.method, route, status: c.res.status, ms }));
-    if (!route.startsWith('/admin')) config.traffic?.write(requestPoint(route, c.req.method, c.res.status, ms));
+    // A successful ping already writes its own point (track or bot), so a request point for it would only double the writes that
+    // the Free plan counts; failures of the ping route are still recorded as requests. Admin pages are never recorded.
+    const answeredPing = route === '/v1/ping' && c.res.status === 200;
+    if (!route.startsWith('/admin') && !answeredPing) config.traffic?.write(requestPoint(route, c.req.method, c.res.status, ms));
   });
 
   app.route('/v1', v1);
