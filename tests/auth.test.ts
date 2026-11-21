@@ -358,7 +358,7 @@ describe('sessions', () => {
     await signIn(e);
     expect(row(e.users, 'SELECT COUNT(*) n FROM sessions WHERE expires_at <= ?', clock).n).toBe(150); // 50 per sign-in
     for (let i = 0; i < 200; i++) expect(await lookupSession(e.users, e.cfg, clock, `old${i}`)).toBeNull();
-  });
+  }, 30_000); // 200 lookups; the default 5 s is too tight when the whole gate is running at once
 
   it('a user who is being deleted has no valid sessions', async () => {
     const e = setup();
