@@ -233,12 +233,15 @@ async function run2() {
   await sql('users', `INSERT INTO user_progress (user_id, question_type, question_id, status, rev, last_op, updated_at) SELECT ?, CASE json_extract(value,'$[0]') WHEN 'leetcode' THEN 'company_dsa' WHEN 'ai' THEN 'ai' ELSE 'system_design' END, json_extract(value,'$[1]'), 'done', 1, 'seed', ? FROM json_each(?)`, [heavyUser.id, Date.now(), JSON.stringify(everything.map((q) => [q.category, Number(q.id)]))]);
   await costs(true);
   const views = [];
+  const burstStart = Date.now();
   for (let i = 0; i < 60; i++) views.push(await call(heavyUser, 'GET', '/v1/me/dashboard'));
+  // The limit is per minute window: a burst that happens to cross a minute boundary is allowed 10 in each window it touches.
+  const windows = Math.floor(Date.now() / 60_000) - Math.floor(burstStart / 60_000) + 1;
   const spent = await costs();
   const okViews = views.filter((r) => r.status === 200).length;
   const [budgetRow] = await sql('users', `SELECT rows_read FROM dashboard_budget WHERE user_id = ${heavyUser.id}`);
   say(`- one heavy account asking for the dashboard 60 times: ${tally(views)}; charged ${budgetRow?.rows_read} rows today; D1 cost counters ${JSON.stringify(spent).slice(0, 200)}`);
-  check(okViews >= 1 && okViews <= 10, `a heavy account gets at most 10 dashboard views in a minute (got ${okViews})`);
+  check(okViews >= 1 && okViews <= 10 * windows, `a heavy account gets at most 10 dashboard views in a minute (got ${okViews} across ${windows} minute window${windows > 1 ? 's' : ''})`);
   check(views.every((r) => r.status === 200 || r.status === 429), 'refused dashboard views are 429, never 5xx');
   check(views.every((r) => r.headers.get('cache-control') === 'private, no-store' && r.headers.get('netlify-cdn-cache-control') === 'no-store'), 'every dashboard answer, refusals included, is private and uncacheable');
   check(Number(budgetRow?.rows_read ?? 0) > 0, 'the dashboard budget recorded what the views read');

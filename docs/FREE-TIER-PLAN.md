@@ -99,12 +99,24 @@ The "fixed 6,000 rows per dashboard" was an artefact of fitting a line through t
 | AI prep list | 10,846 | 3,330 | -69% |
 | System design prep list | 1,222 | 418 | -66% |
 | Dashboard, light account (25 marks) | 6,661 | 90 | -99% |
-| Dashboard, heaviest account (all 4,075 marked, 60 tracked) | 113,478 | 12,299 | -89% |
+| Dashboard, heaviest account (all 4,075 marked, 60 tracked; over the 2,500-mark cap) | 113,478 | 23,875 | -79% |
 
-Unchanged (already small): company profile 38, behavioral 35, one question 7 to 8, sources 18. The largest remaining public query is the AI prep list (3,330); a precomputed AI page list would remove it if it ever matters.
+Unchanged (already small): company profile 38, behavioral 35, one question 7 to 8, sources 18. The catalog and the prep filters are now one stored row each (`content_blobs`, migration 0005): a Worker start reads 1 row instead of about 1,100 (catalog) or 7,500 (AI prep filters), refreshed every 10 minutes. The largest remaining public query is the AI prep list (3,330); a precomputed AI page list would remove it if it ever matters.
 
 ### CPU per request (local proxy, Node on this PC, answers replayed from memory so only JavaScript is timed)
-Company list 0.15 ms, graph 0.26 ms, company system design list 0.2 ms, AI prep 0.14 ms, light progress list 0.14 ms, light dashboard 0.8 ms, heaviest progress list (228 KB) 2.9 ms, **heaviest dashboard about 7.5 to 9 ms** (before the counting change about 9 to 10 ms), progress write 0.7 ms (includes local SQLite). The Free plan allows 10 ms. This is **not** Cloudflare's measurement: the heaviest dashboard is the one request near the limit and must be confirmed with `wrangler tail` (cpuTime) before sign-in is enabled. Everyone below about 1,000 marks is far under it. If it measures too high on Cloudflare, cap the dashboard's marks per request.
+Company list 0.15 ms, graph 0.26 ms, company system design list 0.2 ms, AI prep 0.14 ms, light progress list 0.14 ms, progress write 0.7 ms (includes local SQLite), heaviest progress list (4,075 marks, 228 KB) 2.9 ms. Dashboard, by account size (median of 350 calls):
+
+| Marks | Before the CPU work | After |
+|---|---|---|
+| 25 | 0.8 ms | 0.8 ms |
+| 500 | 1.8 ms | 1.7 ms |
+| 1,500 | 3.4 ms | 3.0 ms |
+| 3,000 (above the cap) | 5.5 ms | 4.3 ms |
+| 4,075, every question marked | 7.5 ms (9 to 10 before the typed-array counting) | 4.3 ms |
+
+The Free plan allows 10 ms. Where the time went for the all-marked account: building the JSON of the marks 2.7 ms, counting and parsing 38,000 company ids 2.7 ms, the sort 0.4 ms. Fixes kept: the marks are written as JSON directly, the sort uses one collator (identical order to `localeCompare`), and **above 2,500 marks the per-company breakdown uses the 2,500 most recent marks while the totals still count every mark (`"partial": true` in the answer)**, so the cost stops growing with the account whatever the question count. Rejected: grouping in SQL with `json_each` (the Worker CPU fell to about 5 ms, but D1 counts every `json_each` row as a row read: a light dashboard went from 90 to 2,379 rows and the heaviest from 12,300 to 60,000, which gives back the Free-tier saving). The cap costs 1 extra grouped query and one ordered query only for accounts above it (about 3 more rows read per mark: the 4,075-mark account reads 23,900 rows instead of 12,300; accounts at or under the cap read exactly what they did before).
+
+This is **not** Cloudflare's measurement. It must be confirmed with `wrangler tail` (`cpuTime`) on a seeded account before sign-in is enabled (docs/ROLLOUT.md). Real D1 result handling is not in the local figure.
 
 ### Capacity, recalculated (projection from the measurements above)
 Same assumptions as the earlier table: 30% of daily users signed in, 6 page views and 3 uncached public API calls per visit, one dashboard of about 200 marks per signed-in user. New per-call figures: public about 150 rows on average (measured range 0 to 3,330), dashboard of 200 marks about 700 rows (about 3 per mark plus 100), progress reads about 30.

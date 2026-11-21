@@ -2,6 +2,10 @@
 
 Status: PROPOSED. Nothing here is connected yet. Cloudflare is not linked to GitHub until the owner approves.
 
+## Netlify build gate: verified locally (2026-11-21)
+
+In a clean clone of the frontend at `e50ab9e`: `npm install` adds 5 packages and `node --test` runs 127 tests, passing with the dev dependencies and with `npm ci --omit=dev` (the tests need none). With one deliberately failing test the command exits 1, so Netlify marks the build failed and keeps the previous deploy live; with all passing it exits 0. `node --test` does not pick up the Playwright specs (`tests-e2e/*.spec.mjs`). The live site returns 404 for `package.json`, `netlify.toml`, `tests/` and `node_modules/`, so installing and testing during the build exposes nothing. `publish`, `functions` and the redirects are unchanged.
+
 ## Branches
 - `main`: development and testing. Pushing to `main` deploys nothing. GitHub Actions runs the checks.
 - `production`: the only branch Cloudflare deploys. Merging approved changes from `main` into `production` is the deployment approval.

@@ -20,6 +20,7 @@
     "export:d1": "tsx scripts/export-d1.mjs",
     "dashboard": "tsx scripts/dashboard.mjs",
     "analytics:sample": "tsx scripts/analytics-sample.mjs",
+    "usage:account": "node scripts/d1-usage.mjs",
     "usage": "wrangler d1 insights roundwise-db --timePeriod 1d --sort-type sum --sort-by reads --limit 10",
     "deploy": "npx wrangler deploy"
   },
