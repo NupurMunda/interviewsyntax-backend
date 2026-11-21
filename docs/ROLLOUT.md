@@ -98,3 +98,7 @@ Netlify installs the five packages, runs `node --test` (127 tests) and publishes
 ## Before sign-in is enabled (separate approval)
 
 Confirm Worker CPU on Cloudflare itself, which no local measurement can do: with a seeded test account (about 2,500 marks) on a staging copy or the real Worker with sign-in on for that account only, open the dashboard while running `npx wrangler tail interviewsyntax-backend --format json` and read `cpuTime`. The local estimate is about 4 ms for that account; the limit is 10 ms.
+
+## Last full local run (2026-11-21, nothing remote touched)
+
+Backend `ec3968a` in a clean clone (fresh `npm ci`): `tsc` clean; 269 vitest tests; `test:d1-local`, `test:content-migration`, `test:worker-d1`, `test:budget-failure` and `test:load` pass; `npm run rehearse` on the 2026-11-21 production export passes. Frontend `e50ab9e`: 127 `node --test`, 114 Playwright browser tests, 10 real-Worker journeys pass. `scripts/compare-public.mjs` recorded and compared against the live site twice back to back: 92 answers, all identical (so a difference after Part B means a real change).
