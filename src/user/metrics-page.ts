@@ -113,7 +113,7 @@ ${card('Returning, 30 days', fmt(m.returning.last30), 'registered earlier, activ
 </div>
 ${section('Daily active users, last 30 days', spark(m.active.series.map((d) => ({ day: d.day, n: d.dau })), 'Daily active users'))}
 ${section('What signed-in people did', table(['Period', 'Marked Done', 'Marked Revisit', 'Companies tracked', 'Dashboard opens', 'People who opened it'], [usageRows(u.last7, 'Last 7 days'), usageRows(u.last30, 'Last 30 days')]),
-    'Counts of actions, not of distinct questions: setting the same question to Done twice counts twice.')}
+    'Counts of presses, not of questions: the button goes Not Started, Done, Revisit, so reaching Revisit counts one Done and one Revisit, and setting the same question to Done twice counts twice.')}
 
 <h2>Retention</h2>
 <div class="two">

@@ -98,6 +98,13 @@ removes it.
 This is arithmetic from the limits Cloudflare documents (Free: 100,000 rows written per day, 5 million rows read per day, 5 GB
 storage). **Confirm the current limits and your plan before relying on it; the plan is an owner decision and is not assumed here.**
 
+Plan facts this relies on (Cloudflare's published Free-plan limits, to be confirmed in the dashboard; the owner confirmed Workers Free
+is active and Workers Paid is not subscribed): D1 5 million rows read and 100,000 rows written per day for the whole account (every
+database counts together, so the public content database shares the allowance with sign-in), Workers 100,000 requests per day and
+10 ms of CPU per request. When a D1 daily limit is exceeded, queries fail until the next UTC day, which would affect the public
+site too; the per-person and service-wide dashboard read budgets exist to stop that (service cap 1,500,000 rows a day, 30% of the
+read allowance).
+
 Writes added per person:
 - sign-in: 1 activity row (+1 index entry) and, for a new account, 1 registration-count row;
 - the first signed-in request of each UTC day: 1 activity row (+1 index entry), skipped if the row exists;
@@ -114,8 +121,21 @@ plus small joins, about 16 queries, and is cached for 5 minutes. Several of thos
 query shapes, **not measured on a hosted database**). With 5 million reads a day that is fine for occasional use, but opening it
 dozens of times a day would matter; the 5-minute cache absorbs repeats. Storage: about 1 row per person per active day, a few MB per year at 1,000 daily people.
 
-Analytics Engine: one data point per request and event, within its free allowance at this scale. Check the current allowance for
-your plan.
+**Analytics Engine is a separate subscription from D1 and the Workers plan** (the owner's account shows it as its own active
+subscription), so its cost is accounted for on its own and is not part of the D1 arithmetic above. What it receives: one data point
+per request that reaches the Worker, one per usage ping, and a few per sign-in (funnel steps), each written by the Worker and read
+only when a report is opened. On the Workers Free plan the Worker can serve at most 100,000 requests a day (Cloudflare's published
+limit; confirm it in the dashboard), so writes are bounded by roughly that many data points a day, about 3 million a month, plus pings
+and funnel steps. The allowance and any charge for the Analytics Engine subscription were **not visible to this audit**; the owner
+should read them from that subscription's page and record them here.
+
+## What "marked Done" and "marked Revisit" count
+
+They count **events, not questions**. The status button cycles Not Started, Done, Revisit, Not Started, and each press that changes the
+status is one saved change. So reaching Revisit from Not Started takes two presses and records one Done event and one Revisit
+event; going on to Not Started records neither (a reset is not counted); a retry of the same save and a conflict are not counted. Read
+"Marked Done" as "Done presses", not "questions finished": it will be higher than the number of questions currently Done. The number
+of questions a person has Done right now is progress data and is deliberately not in analytics.
 
 ## Operations
 
