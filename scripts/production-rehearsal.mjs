@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { needsLedgerMigration } from './lib/rehearsal.mjs';
 import { runWrangler } from './lib/wrangler.mjs';
 import { DERIVED_TABLES_SQL } from '../src/store/queries.ts';
 
@@ -66,7 +67,14 @@ const costs = {};
 
 console.log(`# Rehearsal on ${exportFile}\n`);
 apply('export.sql');
-apply('0001_deletion_ledger.sql'); // already live in production
+// 0001 is already live in production. An export taken before it went live lacks deletion_ledger and gets it here; one taken afterwards has it.
+{
+  const db = readDb();
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name);
+  db.close();
+  if (needsLedgerMigration(tables)) { apply('0001_deletion_ledger.sql'); console.log('     the export predates migration 0001: applied it first'); }
+  else console.log('     the export already contains deletion_ledger: migration 0001 not applied again');
+}
 const before = fingerprintAll();
 check('the export loaded', Object.keys(before).length >= 10, `${Object.keys(before).length} content tables, ${Object.values(before).reduce((a, v) => a + Number(v.split(':')[0]), 0).toLocaleString()} rows`);
 check('none of the new tables exist yet (as in production today)', present().length === 0);
