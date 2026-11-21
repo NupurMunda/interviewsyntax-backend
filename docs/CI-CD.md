@@ -34,7 +34,7 @@ Why `--keep-vars`: variables set in the dashboard (a future `AUTH_ENABLED`, `PUB
 
 ## GitHub permissions
 - Cloudflare GitHub app: installed on the backend repository only, with read access to code, metadata and webhooks; it writes commit statuses and check runs.
-- The workflow `.github/workflows/test.yml` has `permissions: contents: read`, no secrets and no deploy step. It runs on pull requests and on pushes to `main`: typecheck, `npm test`, `test:d1-local`, `test:worker-d1`, `test:budget-failure`.
+- The workflow `.github/workflows/test.yml` has `permissions: contents: read`, no secrets and no deploy step. It runs on pull requests and on pushes to `main`: typecheck, `npm test`, `test:d1-local`, `test:content-migration`, `test:worker-d1`, `test:budget-failure`.
 - Workers Builds creates an API token owned by the owner; review it under My Profile > API Tokens after connecting.
 
 ## What CI never does

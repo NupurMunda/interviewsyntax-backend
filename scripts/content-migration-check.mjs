@@ -1,0 +1,49 @@
+// Proves migrations/content/0002_company_counts.sql on the real local D1 engine (throwaway directory, nothing remote):
+// load content exactly as an old database had it (no counts table, no ordering index), apply the migration, and check that
+// the table it builds is identical to the one the export builds, that the index exists, and that the down script undoes it.
+// Usage: npm run test:content-migration   (optionally KB_DB_PATH=<kb.db> to use real content instead of the fixture)
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runWrangler } from './lib/wrangler.mjs';
+
+const root = new URL('..', import.meta.url).pathname.replace(/^\/(\w:)/, '$1');
+const dir = mkdtempSync(join(tmpdir(), 'iw-cmig-'));
+const state = join(dir, 'state');
+const wrangler = (...args) => runWrangler(['d1', 'execute', 'DB', '--local', '--persist-to', state, ...args], { cwd: dir });
+const one = (sql) => JSON.parse(wrangler('--json', '--command', sql))[0].results[0];
+
+writeFileSync(join(dir, 'wrangler.toml'), `name = "cmig"\nmain = "x.js"\ncompatibility_date = "2025-01-01"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "local-only"\ndatabase_id = "00000000-0000-0000-0000-000000000000"\n`);
+writeFileSync(join(dir, 'x.js'), 'export default {}');
+for (const f of ['migrations/content/0002_company_counts.sql', 'migrations/down/content/0002_company_counts.sql']) copyFileSync(join(root, f), join(dir, f.split('/').pop().replace('.sql', f.includes('down') ? '.down.sql' : '.sql')));
+
+let failed = false;
+const check = (name, ok, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`); failed ||= !ok; };
+const fingerprint = "SELECT COUNT(*) AS rows, COALESCE(SUM(n), 0) AS total, COALESCE(SUM(company_id * 31 + n * 7 + LENGTH(level) + LENGTH(\"window\")), 0) AS mix FROM company_dsa_counts";
+const hasIndex = () => one("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'index' AND name = 'idx_cr_company_window_freq'").n;
+try {
+  execFileSync(process.execPath, ['--import', 'tsx', join(root, 'scripts/export-d1.mjs'), join(dir, 'content.sql')], { cwd: root, env: { ...process.env, KB_DB_PATH: process.env.KB_DB_PATH ?? join(root, 'fixtures/sample.db') }, stdio: 'ignore' });
+  wrangler('--file', 'content.sql');
+  const fromExport = one(fingerprint);
+  check('the export builds the counts table and the index', fromExport.rows > 0 && hasIndex() === 1, `${fromExport.rows} rows`);
+
+  // Back to an old database: no table, no index.
+  wrangler('--command', 'DROP INDEX idx_cr_company_window_freq; DROP TABLE company_dsa_counts;');
+  check('an old database has neither', hasIndex() === 0);
+
+  wrangler('--file', '0002_company_counts.sql');
+  const fromMigration = one(fingerprint);
+  check('the migration builds the identical counts table', JSON.stringify(fromMigration) === JSON.stringify(fromExport), JSON.stringify(fromMigration));
+  check('the migration creates the ordering index', hasIndex() === 1);
+  const touched = one('SELECT (SELECT COUNT(*) FROM companies) c, (SELECT COUNT(*) FROM resources) r, (SELECT COUNT(*) FROM company_resources) cr');
+  check('content tables are untouched', touched.c > 0 && touched.r > 0 && touched.cr > 0, JSON.stringify(touched));
+
+  wrangler('--file', '0002_company_counts.down.sql');
+  check('the down script removes both', hasIndex() === 0 && one("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'company_dsa_counts'").n === 0);
+  const after = one('SELECT COUNT(*) AS cr FROM company_resources');
+  check('and still leaves content untouched', after.cr === touched.cr);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);

@@ -2,6 +2,8 @@ import type {
   Answer, AiItem, ApiCategory, CompanyDetail, CompanyRef, Counts, DataStore, DsaItem, Graph, HldItem, ListItem, PrepKind, Profile, ResourceDetail, Solution, Topic, Value,
 } from './types';
 
+import { CATALOG_TTL_MS, createCatalog } from './catalog';
+
 export type Row = Record<string, unknown>;
 export type Run = (sql: string, params: unknown[]) => Promise<Row[]>;
 
@@ -74,6 +76,28 @@ export const SOURCES_DDL = `CREATE TABLE company_sources (
   PRIMARY KEY (company_id, source_id)
 )`;
 
+// How many visible coding questions each company has, per time window and difficulty ('*' = any difficulty). Counted once when
+// the content is loaded, so a company page reads one row for its total instead of walking every question the company has
+// (about 7,000 rows read for Google). Only the unfiltered-by-topic case uses it; a topic filter still counts live.
+export const DSA_COUNTS_DDL = `CREATE TABLE company_dsa_counts (
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  "window" TEXT NOT NULL,
+  level TEXT NOT NULL,
+  n INTEGER NOT NULL,
+  PRIMARY KEY (company_id, "window", level)
+) WITHOUT ROWID`;
+
+const DSA_ROWS = `FROM company_resources cr JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
+  WHERE r.category IN (${inList(CATEGORIES.dsa)}) AND ${VISIBLE}`;
+export const DSA_COUNTS_SELECT = `
+SELECT cr.company_id AS company_id, cr."window" AS "window", '*' AS level, COUNT(*) AS n ${DSA_ROWS} GROUP BY cr.company_id, cr."window"
+UNION ALL
+SELECT cr.company_id, cr."window", r.level, COUNT(*) ${DSA_ROWS} AND r.level IS NOT NULL GROUP BY cr.company_id, cr."window", r.level`;
+
+// A company's question list is ordered by how often it was asked; this index lets D1 read it in that order and stop after one
+// page instead of reading and sorting every question the company has.
+export const DSA_ORDER_INDEX = 'CREATE INDEX idx_cr_company_window_freq ON company_resources(company_id, "window", frequency DESC, resource_id)';
+
 // Local copy of the exported tables, built from the same DDL so primary keys (and query plans) match D1.
 const tempTable = (ddl: string, name: string, select: string) =>
   `${ddl.replace('CREATE TABLE', 'CREATE TEMP TABLE').replace(/ REFERENCES \w+\(\w+\)/g, '')}; INSERT INTO ${name} SELECT * FROM (${select});`;
@@ -82,6 +106,7 @@ export const DERIVED_TABLES_SQL = [
   tempTable(STATS_DDL, 'company_stats', STATS_SELECT),
   tempTable(EDGES_DDL, 'company_edges', EDGES_SELECT),
   tempTable(SOURCES_DDL, 'company_sources', SOURCES_SELECT),
+  tempTable(DSA_COUNTS_DDL, 'company_dsa_counts', DSA_COUNTS_SELECT),
 ].join('\n');
 
 const COMPANY_COLUMNS = 'c.id, c.name, c.slug, st.dsa, st.hld, st.ai, st.behavioral';
@@ -101,7 +126,18 @@ const listItem = (r: Row): ListItem => ({
 });
 const solution = (r: Row): Solution => ({ title: String(r.title), url: String(r.url), confidence: String(r.confidence), source: String(r.source) });
 
-export function createStore(run: Run): DataStore {
+export function createStore(run: Run, now: () => number = Date.now): DataStore {
+  const catalog = createCatalog(run, now);
+
+  // Whether this database has the precomputed coding-question counts (one that was loaded before they existed does not;
+  // it then counts live, exactly as before). Remembered for an hour, like the catalog.
+  let dsaCounts: { at: number; present: boolean } | undefined;
+  const hasDsaCounts = async () => {
+    if (dsaCounts && now() - dsaCounts.at < CATALOG_TTL_MS) return dsaCounts.present;
+    const present = (await run('SELECT 1 AS x FROM company_dsa_counts LIMIT 1', []).catch(() => [])).length > 0;
+    dsaCounts = { at: now(), present };
+    return present;
+  };
   const one = async (sql: string, params: unknown[] = []) => (await run(sql, params))[0];
   const total = async (sql: string, params: unknown[]) => num((await one(sql, params))?.n);
 
@@ -122,15 +158,8 @@ export function createStore(run: Run): DataStore {
   };
 
   return {
-    async listCompanies(q, { limit, offset }) {
-      const where = `${COMPANY_SHOWN} AND (? IS NULL OR instr(lower(c.name), lower(?)) > 0)`;
-      const params = [q ?? null, q ?? null];
-      const rows = await run(`SELECT ${COMPANY_COLUMNS} ${COMPANY_FROM} WHERE ${where} ORDER BY c.name LIMIT ? OFFSET ?`, [...params, limit, offset]);
-      return {
-        items: rows.map((r) => ({ name: String(r.name), slug: String(r.slug), counts: counts(r) })),
-        total: await total(`SELECT COUNT(*) AS n ${COMPANY_FROM} WHERE ${where}`, params),
-      };
-    },
+    // Answered from the in-memory catalog (src/store/catalog.ts): no database read for a page, a search or a total.
+    listCompanies: (q, { limit, offset }) => catalog.list(q, limit, offset),
 
     async findCompany(slug) {
       const r = await one(`SELECT ${COMPANY_COLUMNS} ${COMPANY_FROM} WHERE c.slug = ? AND ${COMPANY_SHOWN}`, [slug]);
@@ -173,7 +202,9 @@ export function createStore(run: Run): DataStore {
       );
       return {
         items: rows.map((r): DsaItem => ({ ...listItem(r), difficulty: listItem(r).difficulty as DsaItem['difficulty'], frequency: r.frequency == null ? null : num(r.frequency) })),
-        total: await total(`SELECT COUNT(*) AS n ${where}`, params),
+        total: topic === undefined && await hasDsaCounts()
+          ? num((await one('SELECT n FROM company_dsa_counts WHERE company_id = ? AND "window" = ? AND level = ?', [companyId, timeWindow, difficulty ?? '*']))?.n)
+          : await total(`SELECT COUNT(*) AS n ${where}`, params),
       };
     },
 
@@ -312,23 +343,7 @@ export function createStore(run: Run): DataStore {
       } satisfies ResourceDetail;
     },
 
-    async getGraph(limit): Promise<Graph> {
-      const nodeRows = await run(
-        `SELECT c.id, c.slug, c.name, st.dsa + st.hld + st.ai AS size ${COMPANY_FROM}
-         WHERE st.dsa + st.hld + st.ai > 0 ORDER BY size DESC, c.name LIMIT ?`, [limit],
-      );
-      if (!nodeRows.length) return { nodes: [], edges: [] };
-      const ids = nodeRows.map((r) => num(r.id)).join(',');
-      const edgeRows = await run(
-        `SELECT ca.slug AS a, cb.slug AS b, e.weight FROM company_edges e
-         JOIN companies ca ON ca.id = e.company_a JOIN companies cb ON cb.id = e.company_b
-         WHERE e.company_a IN (${ids}) AND e.company_b IN (${ids}) ORDER BY e.weight DESC, ca.slug, cb.slug`, [],
-      );
-      return {
-        nodes: nodeRows.map((r) => ({ slug: String(r.slug), name: String(r.name), size: num(r.size) })),
-        edges: edgeRows.map((r) => ({ a: String(r.a), b: String(r.b), weight: num(r.weight) })),
-      };
-    },
+    getGraph: (limit): Promise<Graph> => catalog.graph(limit),
 
     async listSources() {
       const rows = await run(

@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { DERIVED_TABLES_SQL, EDGES_DDL, SOURCES_DDL, STATS_DDL } from '../src/store/queries.ts';
+import { DERIVED_TABLES_SQL, DSA_COUNTS_DDL, DSA_ORDER_INDEX, EDGES_DDL, SOURCES_DDL, STATS_DDL } from '../src/store/queries.ts';
 import { CONTENT_TOTALS_DDL, CONTENT_TOTALS_FILL } from '../src/user/queries.ts';
 
 const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite');
@@ -38,6 +38,7 @@ const tables = [
   ['company_stats', 'SELECT * FROM temp.company_stats ORDER BY company_id'],
   ['company_edges', 'SELECT * FROM temp.company_edges ORDER BY company_a, company_b'],
   ['company_sources', 'SELECT * FROM temp.company_sources ORDER BY company_id, source_id'],
+  ['company_dsa_counts', 'SELECT * FROM temp.company_dsa_counts ORDER BY company_id, "window", level'],
 ];
 
 const literal = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'number' || typeof v === 'bigint' ? String(v) : `'${String(v).replaceAll("'", "''")}'`);
@@ -51,6 +52,8 @@ const ddl = (table) =>
     ? EDGES_DDL
     : table === 'company_sources'
     ? SOURCES_DDL
+    : table === 'company_dsa_counts'
+    ? DSA_COUNTS_DDL
     : db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table).sql.replace('content_md TEXT NOT NULL', 'content_md TEXT').replace("CHECK (url <> '')", '');
 const indexes = (table) => db.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(table).map((r) => r.sql);
 
@@ -79,7 +82,7 @@ for (const [table, query] of tables) {
 // Counted by D1 itself from the rows just loaded, after every row is in (so it matches the content by construction).
 schema.push('DROP TABLE IF EXISTS content_totals;', `${CONTENT_TOTALS_DDL};`);
 out.push(`${CONTENT_TOTALS_FILL};`);
-const indexSql = tables.flatMap(([table]) => indexes(table).map((sql) => `${sql};`));
+const indexSql = [...tables.flatMap(([table]) => indexes(table).map((sql) => `${sql};`)), `${DSA_ORDER_INDEX};`];
 
 mkdirSync(path.dirname(outFile), { recursive: true });
 writeFileSync(outFile, `${[header, ...schema, ...out, ...indexSql].join('\n')}\n`);

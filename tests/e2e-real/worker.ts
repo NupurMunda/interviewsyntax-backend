@@ -8,15 +8,36 @@ import { d1Db, type D1Binding } from '../../src/db';
 
 type Meta = { rows_read?: number; rows_written?: number };
 const costs = { queries: 0, rowsRead: 0, rowsWritten: 0 };
+// Rows read per statement text (first 90 characters), so a benchmark can say WHICH query a request paid for.
+const byQuery: Record<string, { runs: number; rowsRead: number }> = {};
+const sqlOf = new WeakMap<object, string>();
+function record(sql: string | undefined, meta: Meta | undefined) {
+  costs.queries++; costs.rowsRead += meta?.rows_read ?? 0; costs.rowsWritten += meta?.rows_written ?? 0;
+  const entry = (byQuery[(sql ?? '?').replace(/s+/g, ' ').slice(0, 90)] ??= { runs: 0, rowsRead: 0 });
+  entry.runs++; entry.rowsRead += meta?.rows_read ?? 0;
+}
+const clearCosts = () => { Object.assign(costs, { queries: 0, rowsRead: 0, rowsWritten: 0 }); for (const k of Object.keys(byQuery)) delete byQuery[k]; };
 const counting = new WeakMap<object, D1Binding>();
 function counted(binding: D1Binding): D1Binding {
   let wrapped = counting.get(binding);
   if (!wrapped) {
     wrapped = {
-      prepare: (sql) => binding.prepare(sql),
+      prepare: (sql) => {
+        const statement = binding.prepare(sql);
+        return {
+          bind: (...values: unknown[]) => {
+            const bound = statement.bind(...values) as { all?: () => Promise<{ meta?: Meta }> };
+            sqlOf.set(bound, sql);
+            // The public store reads with .all() rather than batch(); count those too.
+            const all = bound.all?.bind(bound);
+            if (all) bound.all = async () => { const r = await all(); record(sql, r.meta); return r; };
+            return bound;
+          },
+        };
+      },
       batch: async (statements) => {
         const results = await binding.batch(statements) as { meta?: Meta }[];
-        for (const r of results) { costs.queries++; costs.rowsRead += r.meta?.rows_read ?? 0; costs.rowsWritten += r.meta?.rows_written ?? 0; }
+        results.forEach((r, i) => record(sqlOf.get(statements[i] as object), r.meta));
         return results as never;
       },
     };
@@ -46,8 +67,8 @@ export default {
       return Response.json({ rows });
     }
     if (url.pathname === '/__test/costs') {
-      const snapshot = { ...costs };
-      if (request.method === 'POST') Object.assign(costs, { queries: 0, rowsRead: 0, rowsWritten: 0 });
+      const snapshot = { ...costs, byQuery: JSON.parse(JSON.stringify(byQuery)) };
+      if (request.method === 'POST') clearCosts();
       return Response.json(snapshot);
     }
     return (real as { fetch: (r: Request, e: unknown, c: unknown) => Response | Promise<Response> }).fetch(request, { ...env, USERS_DB: counted(env.USERS_DB), DB: counted(env.DB) }, ctx);

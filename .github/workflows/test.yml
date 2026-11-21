@@ -28,4 +28,5 @@ jobs:
       - run: npm test
       - run: npm run test:d1-local
       - run: npm run test:worker-d1
+      - run: npm run test:content-migration
       - run: npm run test:budget-failure
