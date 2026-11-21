@@ -92,9 +92,13 @@ const typeOf = (c) => (c === 'leetcode' ? 'company_dsa' : c === 'ai' ? 'ai' : 's
 questions.sort((a, b) => (a.category === 'leetcode' ? 0 : 1) - (b.category === 'leetcode' ? 0 : 1) || a.id - b.id);
 const light = await person('cpu-light');
 const heavy = await person('cpu-heavy');
+const SIZES = [500, 1500, 3000];
+const sized = new Map();
+for (const n of SIZES) sized.set(n, await person(`cpu-${n}`));
 const seed = usersDb.raw.prepare("INSERT INTO user_progress (user_id, question_type, question_id, status, rev, last_op, updated_at) VALUES (?, ?, ?, ?, 1, 'seed', ?)");
 usersDb.raw.exec('BEGIN');
 questions.slice(0, 25).forEach((q) => seed.run(light.id, typeOf(q.category), q.id, 'done', NOW - 1000));
+for (const [n, who] of sized) questions.slice(0, n).forEach((q) => seed.run(who.id, typeOf(q.category), q.id, q.id % 5 === 0 ? 'revisit' : 'done', NOW - 1000));
 questions.forEach((q) => seed.run(heavy.id, typeOf(q.category), q.id, q.id % 5 === 0 ? 'revisit' : 'done', NOW - 1000));
 usersDb.raw.exec('COMMIT');
 const trackCo = usersDb.raw.prepare("INSERT INTO user_companies (user_id, company_slug, tracked, rev, last_op, updated_at) VALUES (?, ?, 1, 1, 'seed', ?)");
@@ -117,6 +121,7 @@ const scenarios = [
   ['Progress list, light account', me('/progress', light), true],
   ['Progress list, heaviest account (4,075 marks)', me('/progress', heavy), true],
   ['Dashboard, light account (25 marks)', me('/dashboard', light), true],
+  ...SIZES.map((n) => [`Dashboard, ${n.toLocaleString('en')} marks`, me('/dashboard', sized.get(n)), true]),
   ['Dashboard, heaviest account (all marked, 60 tracked)', me('/dashboard', heavy), true],
   ['Progress write (real SQLite, includes database time)', write, false],
 ];

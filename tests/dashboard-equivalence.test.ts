@@ -76,3 +76,33 @@ describe('dashboard: precomputed companies per question vs the original joins', 
     expect(out.companies).toEqual([]);
   });
 });
+
+describe('dashboard: an account above the breakdown cap stays cheap and honest', () => {
+  it('counts every mark in the totals, builds the company breakdown from the most recent marks only, and says so', async () => {
+    const db = content();
+    const users = sqliteDb(':memory:');
+    users.raw.exec(await import('node:fs').then((fs) => fs.readFileSync(usersSql, 'utf8')));
+    users.raw.prepare("INSERT INTO users (public_ref, google_sub, created_at) VALUES ('r', 's', 1)").run();
+    const questions = db.raw.prepare(`SELECT r.id, r.category FROM resources r JOIN sources s ON s.id = r.source_id WHERE s.display_mode IN ('full','link') AND r.category IN ('leetcode','ai','hld','system-design') ORDER BY r.id`).all() as { id: number; category: string }[];
+    const insert = users.raw.prepare("INSERT INTO user_progress (user_id, question_type, question_id, status, rev, last_op, updated_at) VALUES (1, ?, ?, ?, 1, 'o', ?)");
+    questions.forEach((q, i) => insert.run(TYPE_OF[q.category], q.id, i % 4 === 0 ? 'revisit' : 'done', 1000 + i)); // later questions are more recent
+    const cap = Math.max(2, Math.floor(questions.length / 2));
+
+    resetDashboardMemo();
+    const capped = await dashboard(users, db, 1, 50_000_000, undefined, cap);
+    const full = await dashboard(users, db, 1, 50_000_000, undefined, Number.MAX_SAFE_INTEGER);
+    expect(full.partial).toBeUndefined(); // within the cap: the same shape as before, no extra field
+    expect(capped.partial).toBe(true);
+    expect(capped.totals).toEqual(full.totals); // every mark is counted in the totals
+
+    // The breakdown equals a full dashboard of an account that has only the most recent `cap` marks.
+    const recent = sqliteDb(':memory:');
+    recent.raw.exec(await import('node:fs').then((fs) => fs.readFileSync(usersSql, 'utf8')));
+    recent.raw.prepare("INSERT INTO users (public_ref, google_sub, created_at) VALUES ('r', 's', 1)").run();
+    const insertRecent = recent.raw.prepare("INSERT INTO user_progress (user_id, question_type, question_id, status, rev, last_op, updated_at) VALUES (1, ?, ?, ?, 1, 'o', ?)");
+    questions.forEach((q, i) => { if (i >= questions.length - cap) insertRecent.run(TYPE_OF[q.category], q.id, i % 4 === 0 ? 'revisit' : 'done', 1000 + i); });
+    resetDashboardMemo();
+    const reference = await dashboard(recent, db, 1, 50_000_000);
+    expect(capped.companies).toEqual(reference.companies);
+  });
+});

@@ -12,7 +12,7 @@ import { memoryRateLimiter, type RateLimiter } from '../src/rate-limit';
 import { DERIVED_TABLES_SQL } from '../src/store/queries';
 import { sqliteStore } from '../src/store/sqlite';
 import { StoreUnavailableError } from '../src/store/types';
-import { CONTENT_TOTALS_DDL, CONTENT_TOTALS_FILL, pruneTombstones, resetDashboardMemo, TOMBSTONE_MS } from '../src/user/queries';
+import { CONTENT_TOTALS_DDL, CONTENT_TOTALS_FILL, FULL_BREAKDOWN_MARKS, pruneTombstones, resetDashboardMemo, TOMBSTONE_MS } from '../src/user/queries';
 import { DELETE_PHRASE } from '../src/user/routes';
 
 const sql = (p: string) => readFileSync(new URL(`../migrations/${p}`, import.meta.url), 'utf8');
@@ -381,6 +381,7 @@ describe('large dashboards', () => {
     const ins = e.users.raw.prepare(`INSERT INTO user_progress VALUES (?, ?, ?, ?, 1, 'o', ?)`);
     const expectType: Record<string, { done: number; revisit: number }> = { company_dsa: { done: 0, revisit: 0 }, ai: { done: 0, revisit: 0 }, system_design: { done: 0, revisit: 0 } };
     const expectCo = new Map<number, { dsa: number; hld: number; ai: number }>();
+    const marks: { r: number; status: string; c: string }[] = [];
     e.users.raw.exec('BEGIN');
     for (let r = 1; r <= big.count; r++) {
       if (r % 17 === 0) continue; // not every question
@@ -388,6 +389,12 @@ describe('large dashboards', () => {
       const c = big.cat[r];
       ins.run(p.id, type(c), r, status, clock);
       expectType[type(c)][status as 'done' | 'revisit']++;
+      marks.push({ r, status, c });
+    }
+    // More marks than FULL_BREAKDOWN_MARKS: the totals count all of them, the company breakdown the most recent ones (all share one
+    // timestamp here, so the tie-break, the highest question id first, decides which).
+    expect(marks.length).toBeGreaterThan(FULL_BREAKDOWN_MARKS);
+    for (const { r, status, c } of [...marks].sort((a, b) => b.r - a.r).slice(0, FULL_BREAKDOWN_MARKS)) {
       for (const co of big.links.get(r)!) {
         const x = expectCo.get(co) ?? expectCo.set(co, { dsa: 0, hld: 0, ai: 0 }).get(co)!;
         if (status === 'done') x[c === 'leetcode' ? 'dsa' : c === 'ai' ? 'ai' : 'hld']++;
@@ -402,10 +409,11 @@ describe('large dashboards', () => {
     expect(res.status).toBe(200);
     for (const t of Object.keys(expectType)) expect(d.totals[t]).toMatchObject(expectType[t]);
     expect(d.totals.company_dsa.total + d.totals.ai.total + d.totals.system_design.total).toBe(big.count);
-    expect(d.companies).toHaveLength(400);
+    expect(d.partial).toBe(true);
+    expect(d.companies.length).toBeGreaterThan(0);
     for (const c of d.companies) { const x = expectCo.get(Number(c.slug.slice(3)))!; expect([c.dsa.done, c.hld.done, c.ai.done]).toEqual([x.dsa, x.hld, x.ai]); }
     // Limits: calls to each database, bound parameters per statement (D1 allows 100) and parameter size (D1 allows 2 MB).
-    expect(e.users.calls).toBeLessThanOrEqual(5); // session lookup, one batch, two budget reservations, one analytics counter
+    expect(e.users.calls).toBeLessThanOrEqual(6); // session lookup, one batch (plus one more, because this account is over the breakdown cap), two budget reservations, one analytics counter
     expect(e.content.calls).toBeLessThanOrEqual(6);
     // Fast path: one row per marked question from resource_companies, and no join through the company link table.
     expect(e.content.log.some((s) => /FROM it JOIN resource_companies/.test(s.sql))).toBe(true);

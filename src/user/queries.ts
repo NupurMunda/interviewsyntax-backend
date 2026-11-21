@@ -1,5 +1,6 @@
 import type { Db } from '../db';
 import { BLOB_TTL_MS, loadCatalogRows } from '../store/catalog';
+import type { Row } from '../store/queries';
 
 // All SQL for signed-in data lives here as plain functions. The rules that matter are written as SQL, not hidden in
 // layers: docs/PROGRESS-SYNC.md explains the revision rule.
@@ -85,7 +86,14 @@ export async function listCompanies(db: Db, userId: number) {
 
 export interface Counts { done: number; revisit: number; total: number }
 export interface DashboardCompany { slug: string; name: string; tracked: boolean; dsa: Counts; hld: Counts; ai: Counts }
-export interface Dashboard { totals: Record<QuestionType, Counts>; companies: DashboardCompany[] }
+// partial is present (true) only when the account has more marks than FULL_BREAKDOWN_MARKS: the per-company counts then cover the most
+// recent marks, while the totals still cover all of them.
+export interface Dashboard { totals: Record<QuestionType, Counts>; companies: DashboardCompany[]; partial?: true }
+
+// Workers Free allows 10 ms of CPU per request and the company breakdown costs about 1.5 ms per 1,000 marks (about 4 ms at 2,500, measured
+// locally by scripts/cpu-bench.mjs). Above this many marks the breakdown uses the most recent ones, so the cost stops growing with the account
+// (the site has about 4,100 questions today, so only someone who has marked almost everything is affected).
+export const FULL_BREAKDOWN_MARKS = 2500;
 
 // Public totals change only when content is rebuilt, so a few minutes of memory in the Worker isolate saves a table scan per view.
 let totalsMemo: { at: number; value: Record<QuestionType, number> } | undefined;
@@ -118,24 +126,46 @@ async function contentTotals(content: Db, now: number): Promise<Record<QuestionT
 // ids as ONE JSON parameter (D1 allows 100 bound parameters, not thousands). Orphans (ids that no longer resolve to a
 // visible question of the right kind) are kept in storage but never counted.
 // `beforeContent` runs once the person's own rows are known and before the expensive content queries (it may throw to stop).
-export async function dashboard(users: Db, content: Db, userId: number, now: number, beforeContent?: (marked: number) => Promise<void>): Promise<Dashboard> {
-  const [progressRows, companyRows] = await users.batch([
-    { sql: `SELECT question_type, question_id, status, updated_at FROM user_progress WHERE user_id = ? AND status IN ('done', 'revisit')`, params: [userId] },
+export async function dashboard(users: Db, content: Db, userId: number, now: number, beforeContent?: (marked: number) => Promise<void>, maxMarks = FULL_BREAKDOWN_MARKS): Promise<Dashboard> {
+  // One more than the cap, so that going over it is noticed. Ordering is only paid for by an account that is over (it costs a row read per mark).
+  const MARKS = `SELECT question_type, question_id, status, updated_at FROM user_progress WHERE user_id = ? AND status IN ('done', 'revisit')`;
+  const [first, companyRows] = await users.batch([
+    { sql: `${MARKS} LIMIT ?`, params: [userId, maxMarks + 1] },
     { sql: 'SELECT company_slug, tracked, updated_at FROM user_companies WHERE user_id = ?', params: [userId] },
   ]);
-  await beforeContent?.(progressRows.length);
-  const items = JSON.stringify(progressRows.map((r) => [Number(r.question_id), TYPE_CODE[r.question_type as QuestionType], r.status === 'done' ? 1 : 2, Number(r.updated_at)]));
+  const partial = first.length > maxMarks;
+  // Over the cap: the most recent marks (ties broken the same way every time) for the breakdown, and a small grouped query (at most six rows)
+  // so the totals still count every mark.
+  const [recent, kinds] = partial ? await users.batch([
+    { sql: `${MARKS} ORDER BY updated_at DESC, question_id DESC, question_type LIMIT ?`, params: [userId, maxMarks] },
+    { sql: `SELECT question_type, status, COUNT(*) AS n FROM user_progress WHERE user_id = ? AND status IN ('done', 'revisit') GROUP BY question_type, status`, params: [userId] },
+  ]) : [first, []];
+  const counted = recent;
+  await beforeContent?.(partial ? kinds.reduce((sum, r) => sum + Number(r.n), 0) : first.length);
+  // The marks as one JSON parameter, written directly: building and stringifying thousands of small arrays took about 2.7 ms of CPU
+  // for an account with every question marked, this takes a fraction of that. Every value is an integer from the database or a fixed code.
+  let items = '[';
+  for (let i = 0; i < counted.length; i++) {
+    const r = counted[i];
+    items += `${i ? ',' : ''}[${Number(r.question_id)},${TYPE_CODE[r.question_type as QuestionType]},${r.status === 'done' ? 1 : 2},${Number(r.updated_at)}]`;
+  }
+  items += ']';
   const IT = `WITH it AS (SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS t, json_extract(value, '$[2]') AS s, json_extract(value, '$[3]') AS u FROM json_each(?))`;
 
   // Nothing marked: nothing to look up (a person who only tracks companies still gets their rows, with zero counts).
-  const agg: Aggregate = !progressRows.length ? { byType: new Map(), byCompany: new Map() }
+  const agg: Aggregate = !counted.length ? { byType: new Map(), byCompany: new Map() }
     : (await hasResourceCompanies(content, now)) ? await aggregateFast(content, IT, items) : await aggregateLegacy(content, IT, items);
+  if (partial) { // the totals of ALL marks (each mark counted by its own kind and status; the breakdown below covers only the recent ones)
+    agg.byType = new Map();
+    for (const r of kinds) add(agg.byType, TYPE_CODE[r.question_type as QuestionType] * 10 + (r.status === 'done' ? 1 : 2), Number(r.n));
+  }
   const totals = await contentTotals(content, now);
 
   const countOf = (byType: Map<number, number>, t: number, s: number) => byType.get(t * 10 + s) ?? 0;
   const result: Dashboard = {
     totals: Object.fromEntries(QUESTION_TYPES.map((q) => [q, { done: countOf(agg.byType, TYPE_CODE[q], 1), revisit: countOf(agg.byType, TYPE_CODE[q], 2), total: totals[q] }])) as Dashboard['totals'],
     companies: [],
+    ...(partial ? { partial: true as const } : {}),
   };
 
   const explicit = new Map(companyRows.map((r) => [String(r.company_slug), { tracked: r.tracked === 1, updatedAt: Number(r.updated_at) }]));
@@ -157,9 +187,12 @@ export async function dashboard(users: Db, content: Db, userId: number, now: num
     const per = (t: number, total: number): Counts => ({ done: found?.n.get(t * 10 + 1) ?? 0, revisit: found?.n.get(t * 10 + 2) ?? 0, total });
     result.companies.push({ slug: c.slug, name: c.name, tracked: !!row?.tracked, dsa: per(0, c.dsa), hld: per(2, c.hld), ai: per(1, c.ai) });
   }
-  result.companies.sort((a, b) => a.name.localeCompare(b.name));
+  result.companies.sort((a, b) => nameOrder(a.name, b.name));
   return result;
 }
+
+// The same order as String.prototype.localeCompare with no arguments, without creating a collator for every comparison.
+const nameOrder = new Intl.Collator().compare;
 
 // ---- what the dashboard needs from the content database ----
 //
