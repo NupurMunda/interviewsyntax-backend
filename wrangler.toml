@@ -9,9 +9,10 @@ head_sampling_rate = 1
 [vars]
 ALLOWED_ORIGIN = "http://localhost:5173"
 CF_ACCOUNT_ID = "23ead300fd2e0d517e1bf18ee449d0c1"
-# Public settings for sign-in. They do nothing until AUTH_ENABLED is "true" (set last, after the checks in docs/STAGING-STATUS.md).
+# Public settings for sign-in. Google credentials and the ledger key are Worker secrets, never in this file.
 PUBLIC_ORIGIN = "https://interviewsyntax.netlify.app"
 LEDGER_KEY_CURRENT = "1"
+AUTH_ENABLED = "true"
 
 [[d1_databases]]
 binding = "DB"
