@@ -1,0 +1,62 @@
+# STAGING Worker. A separate Worker from production (own name, own users database, own limiter namespaces, no cron, no analytics).
+# Deploy with:  npx wrangler deploy -c wrangler.staging.toml     (never plain `wrangler deploy`, which is production)
+#
+# Content: it reads the production content database (roundwise-db) and can never write to it: CONTENT_READONLY = "true" makes the
+# content binding SELECT-only in code (src/read-only.ts). Do not remove that variable; there is no other protection for that database.
+# Secrets (set with `wrangler secret put -c wrangler.staging.toml`, never in this file): GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET (the STAGING
+# OAuth client), LEDGER_KEY_V1. No API_KEY: the staging Worker is only reached by the staging site and holds no real data.
+name = "interviewsyntax-backend-staging"
+main = "src/worker.ts"
+compatibility_date = "2025-01-01"
+
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[vars]
+ALLOWED_ORIGIN = "https://staging--interviewsyntax.netlify.app"
+PUBLIC_ORIGIN = "https://staging--interviewsyntax.netlify.app"
+AUTH_ENABLED = "true"
+CONTENT_READONLY = "true"
+LEDGER_KEY_CURRENT = "1"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "roundwise-db"
+database_id = "b0415518-0175-4271-9acb-076f7afd43de"
+
+[[d1_databases]]
+binding = "USERS_DB"
+database_name = "interviewsyntax-users-staging"
+database_id = "3fd6f2fe-27d9-4bab-8879-70f3f3fc00f4"
+migrations_dir = "migrations/users"
+
+[[unsafe.bindings]]
+name = "RATE_LIMITER"
+type = "ratelimit"
+namespace_id = "2001"
+simple = { limit = 60, period = 60 }
+
+[[unsafe.bindings]]
+name = "AUTH_LIMITER"
+type = "ratelimit"
+namespace_id = "2002"
+simple = { limit = 30, period = 60 }
+
+[[unsafe.bindings]]
+name = "ME_LIMITER"
+type = "ratelimit"
+namespace_id = "2003"
+simple = { limit = 240, period = 60 }
+
+[[unsafe.bindings]]
+name = "LIST_LIMITER"
+type = "ratelimit"
+namespace_id = "2004"
+simple = { limit = 30, period = 60 }
+
+[[unsafe.bindings]]
+name = "DASHBOARD_LIMITER"
+type = "ratelimit"
+namespace_id = "2005"
+simple = { limit = 10, period = 60 }

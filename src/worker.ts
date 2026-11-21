@@ -5,6 +5,7 @@ import { d1Store, type D1Like } from './store/d1';
 import { scheduled, type CronEnv } from './cron';
 import { handleAuth, isAuthPath, type AuthEnv } from './auth';
 import { d1Db, type D1Binding } from './db';
+import { readOnlyBinding } from './read-only';
 
 interface Env {
   DB: D1Like;
@@ -17,12 +18,17 @@ interface Env {
   CF_ACCOUNT_ID?: string;
   AUTH_ENABLED?: string;
   USERS_DB?: D1Binding;
+  // "true" on the staging Worker, which shares the production content database: the content binding then cannot write (src/read-only.ts).
+  CONTENT_READONLY?: string;
 }
 
 let app: ReturnType<typeof createApp> | undefined;
+let guardedEnv: Env | undefined;
+const withContentGuard = (env: Env): Env => (env.CONTENT_READONLY === 'true' ? (guardedEnv ??= { ...env, DB: readOnlyBinding(env.DB) }) : env);
 
 export default {
-  fetch(request: Request, env: Env, ctx: unknown) {
+  fetch(request: Request, rawEnv: Env, ctx: unknown) {
+    const env = withContentGuard(rawEnv);
     // Sign-in routes exist only while the feature flag is on; everything else below is the unchanged public API.
     if (env.AUTH_ENABLED === 'true' && isAuthPath(new URL(request.url).pathname)) return handleAuth(request, env as unknown as AuthEnv, ctx);
     app ??= createApp(d1Store(env.DB), {
@@ -43,6 +49,6 @@ export default {
     return app.fetch(request, env, ctx as never);
   },
   async scheduled(_event: unknown, env: Env) {
-    await scheduled(env as unknown as CronEnv);
+    await scheduled(withContentGuard(env) as unknown as CronEnv);
   },
 };
