@@ -98,6 +98,16 @@ try {
     const fresh = one("SELECT json FROM content_blobs WHERE name = 'catalog'").json;
     check('after the reload the stored catalog and prep filters carry the new content', fresh.includes('RELOADED') && one('SELECT COUNT(*) AS n FROM content_blobs').n === 3);
     check('and the other derived tables were rebuilt by the same reload', one('SELECT COUNT(*) AS n FROM company_dsa_counts').n > 0 && one('SELECT COUNT(*) AS n FROM resource_companies').n > 0);
+
+    // The answers workflow loads a delta, not a full export, so the snapshot must be refreshed after it: the freshness query says when.
+    copyFileSync(join(root, 'scripts/sql/check_0005_fresh.sql'), join(dir, 'check_0005_fresh.sql'));
+    const staleCount = () => { const r = JSON.parse(wrangler('--json', '--file', 'check_0005_fresh.sql')); return r.at(-1).results[0].stale_blobs; };
+    check('the freshness query reports 0 right after a reload', staleCount() === 0);
+    wrangler('--command', 'DELETE FROM question_answers WHERE resource_id = (SELECT MIN(resource_id) FROM question_answers);'); // stands in for any delta load
+    const changed = one('SELECT COUNT(*) AS n FROM question_answers').n;
+    check('after a delta that changes the answers, it reports the snapshot as stale', staleCount() > 0, `${changed} answers left`);
+    wrangler('--file', '0005_content_blobs.sql');
+    check('and re-running 0005 makes it fresh again', staleCount() === 0);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
