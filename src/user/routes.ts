@@ -8,7 +8,7 @@ import type { RateLimiter } from '../rate-limit';
 import { StoreUnavailableError } from '../store/types';
 import { recordCounts, type ActivityCounts } from './activity';
 import { BudgetExceeded, correct, estimateDashboardRows, reserveDashboard, type Reservation } from './budget';
-import { companyExists, dashboard, listCompanies, listProgress, questionExists, QUESTION_TYPES, writeCompany, writeProgress } from './queries';
+import { companyExists, dashboard, listCompanies, listMarks, listProgress, questionExists, QUESTION_TYPES, writeCompany, writeProgress } from './queries';
 
 export interface UserRouteHelpers {
   cfg: AuthConfig;
@@ -32,6 +32,7 @@ const progressBody = z.object({
   type: z.enum(QUESTION_TYPES), id: z.number().int().positive().max(2_147_483_647), status: z.enum(['done', 'revisit', 'none']), baseRev, opId,
 }).strict();
 const companyBody = z.object({ tracked: z.boolean(), baseRev, opId }).strict();
+const marksQuery = z.object({ type: z.enum(QUESTION_TYPES), status: z.enum(['all', 'done', 'revisit']).default('all'), page: z.coerce.number().int().min(1).max(400).default(1) }).strict();
 const deleteBody = z.object({ confirm: z.string().max(100) }).strict();
 const SLUG = /^[a-z0-9][a-z0-9-]{0,80}$/;
 export const DELETE_PHRASE = 'delete my account';
@@ -104,6 +105,18 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
     if (r.outcome === 'conflict') return error(c, 409, 'conflict', 'changed elsewhere', { current: { tracked: r.value === 1, rev: r.rev } });
     if (r.outcome === 'applied' && g.body.tracked) await count(g.session.userId, { tracked: 1 });
     return c.json({ data: { slug, tracked: r.value === 1, rev: r.rev, duplicate: r.outcome === 'duplicate' } });
+  }));
+
+  // The person's marked questions of one kind, 25 a page, newest first (the dashboard's lists).
+  app.get('/v1/me/marks', guarded(async (c) => {
+    const session = await h.authed(c);
+    if (session instanceof Response) return session;
+    const { allowed, retryAfter } = await h.listLimiter.check(`l:${session.userId}`);
+    if (!allowed) { c.header('Retry-After', String(retryAfter)); return error(c, 429, 'rate_limited', 'too many requests, slow down'); }
+    const parsed = marksQuery.safeParse(c.req.query());
+    if (!parsed.success) return error(c, 400, 'invalid_request', 'invalid type, status or page');
+    const { type, status, page } = parsed.data;
+    return c.json({ data: { type, status, page, ...(await listMarks(h.users, h.content, session.userId, type, status, page)) } });
   }));
 
   app.get('/v1/me/dashboard', guarded(async (c) => {

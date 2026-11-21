@@ -302,3 +302,39 @@ export async function pruneTombstones(db: Db, now: number): Promise<number> {
     [now - TOMBSTONE_MS]);
   return gone.length;
 }
+
+// ---- the person's marked questions, by kind (the dashboard's question lists) ----
+
+export const MARKS_PAGE_SIZE = 25;
+export type MarksFilter = 'all' | 'done' | 'revisit';
+export interface MarkedQuestion { type: QuestionType; id: number; title: string; status: 'done' | 'revisit'; updatedAt: number; url: string | null; page: string | null }
+
+// One page of what this person marked, newest first. The users database gives the page (the person's own rows of one kind, one extra row to
+// learn whether there is a next page); the content database gives the titles of just those questions. A mark whose question has since been
+// hidden or removed is left out. Cost: the person's rows of that kind (at most the question count of the kind) plus one lookup of at most
+// 25 questions, and the listing has its own per-person rate limit.
+export async function listMarks(users: Db, content: Db, userId: number, type: QuestionType, filter: MarksFilter, page: number): Promise<{ items: MarkedQuestion[]; hasMore: boolean }> {
+  const where = filter === 'all' ? "status <> 'none'" : filter === 'done' ? "status = 'done'" : "status = 'revisit'";
+  const rows = await users.run(
+    `SELECT question_id, status, updated_at FROM user_progress WHERE user_id = ? AND question_type = ? AND ${where} ORDER BY updated_at DESC, question_id DESC LIMIT ? OFFSET ?`,
+    [userId, type, MARKS_PAGE_SIZE + 1, (page - 1) * MARKS_PAGE_SIZE]);
+  const hasMore = rows.length > MARKS_PAGE_SIZE;
+  const slice = rows.slice(0, MARKS_PAGE_SIZE);
+  if (!slice.length) return { items: [], hasMore: false };
+  const ids = slice.map((r) => Number(r.question_id));
+  const found = await content.run(
+    `SELECT r.id, r.title, r.url FROM resources r JOIN sources s ON s.id = r.source_id WHERE r.id IN (${ids.map(() => '?').join(',')}) AND ${VISIBLE} AND r.category IN (${list(TYPE_CATEGORIES[type])})`, ids);
+  const byId = new Map(found.map((r) => [Number(r.id), r]));
+  const items: MarkedQuestion[] = [];
+  for (const r of slice) {
+    const q = byId.get(Number(r.question_id));
+    if (!q) continue;
+    const url = typeof q.url === 'string' && q.url !== '' && !q.url.startsWith('local:') ? q.url : null;
+    items.push({
+      type, id: Number(r.question_id), title: String(q.title), status: r.status === 'done' ? 'done' : 'revisit', updatedAt: Number(r.updated_at),
+      // Coding problems open the original problem; AI and system design questions open their answer page.
+      url: type === 'company_dsa' ? url : null, page: type === 'company_dsa' ? null : `/q/${Number(r.question_id)}`,
+    });
+  }
+  return { items, hasMore };
+}

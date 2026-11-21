@@ -569,3 +569,56 @@ describe('account deletion (DELETE /v1/me)', () => {
     });
   });
 });
+
+describe('marked questions (GET /v1/me/marks)', () => {
+  const marks = async (e: Env, p: P | null, query: string) => { const r = await call(e, 'GET', `/marks?${query}`, p); return { status: r.status, body: await r.json() as any }; };
+  const title = (e: Env, id: number) => String((e.content.raw.prepare('SELECT title FROM resources WHERE id = ?').get(id) as any).title);
+
+  it('lists one kind, newest first, with its status, a way to open it, and can filter by status', async () => {
+    const e = setup(); const p = await person(e);
+    await put(e, p, 3, 'done', 0); clock += 1000; await put(e, p, 4, 'revisit', 0); clock += 1000; await put(e, p, 5, 'done', 0); clock += 1000; await put(e, p, 1, 'done', 0);
+    const all = await marks(e, p, 'type=company_dsa');
+    expect(all.status).toBe(200);
+    expect(all.body.data).toMatchObject({ type: 'company_dsa', status: 'all', page: 1, hasMore: false });
+    expect(all.body.data.items.map((i: any) => [i.id, i.status])).toEqual([[5, 'done'], [4, 'revisit'], [3, 'done']]);
+    expect(all.body.data.items[0]).toMatchObject({ title: title(e, 5), page: null });
+    expect(all.body.data.items[0].url === null || /^https?:/.test(all.body.data.items[0].url)).toBe(true);
+    expect((await marks(e, p, 'type=company_dsa&status=revisit')).body.data.items.map((i: any) => i.id)).toEqual([4]);
+    expect((await marks(e, p, 'type=company_dsa&status=done')).body.data.items.map((i: any) => i.id)).toEqual([5, 3]);
+    const ai = (await marks(e, p, 'type=ai')).body.data.items;
+    expect(ai).toEqual([expect.objectContaining({ id: 1, status: 'done', title: title(e, 1), url: null, page: '/q/1' })]);
+  });
+
+  it('pages 25 at a time and says whether there is more', async () => {
+    const e = setup(); const p = await person(e);
+    e.content.raw.exec('BEGIN');
+    const ins = e.content.raw.prepare("INSERT INTO resources (id, source_id, slug, title, category, url, content_md, file_path) VALUES (?, (SELECT MIN(id) FROM sources WHERE display_mode = 'link'), ?, ?, 'leetcode', 'u', '', 'f')");
+    for (let i = 0; i < 30; i++) ins.run(1000 + i, `bulk-${i}`, `Bulk ${i}`);
+    e.content.raw.exec('COMMIT');
+    const mark = e.users.raw.prepare("INSERT INTO user_progress VALUES (?, 'company_dsa', ?, 'done', 1, ?, ?)");
+    for (let i = 0; i < 30; i++) mark.run(p.id, 1000 + i, `o${i}`, clock + i);
+    const first = (await marks(e, p, 'type=company_dsa')).body.data;
+    expect([first.items.length, first.hasMore, first.items[0].id]).toEqual([25, true, 1029]);
+    const second = (await marks(e, p, 'type=company_dsa&page=2')).body.data;
+    expect([second.items.length, second.hasMore, second.items.at(-1).id]).toEqual([5, false, 1000]);
+    expect((await marks(e, p, 'type=company_dsa&page=3')).body.data).toMatchObject({ items: [], hasMore: false });
+  });
+
+  it("never shows another person's marks, and leaves out hidden, removed and wrong-kind questions", async () => {
+    const e = setup(); const a = await person(e); const b = await person(e);
+    await put(e, a, 3, 'done', 0); await put(e, b, 4, 'done', 0);
+    const ins = e.users.raw.prepare("INSERT INTO user_progress VALUES (?, ?, ?, ?, 1, 'o', ?)");
+    ins.run(a.id, 'company_dsa', 14, 'done', clock);  // hidden source
+    ins.run(a.id, 'company_dsa', 777, 'done', clock); // removed question
+    ins.run(a.id, 'company_dsa', 1, 'done', clock);   // an AI question filed under the wrong kind
+    ins.run(a.id, 'company_dsa', 5, 'none', clock);   // reset
+    expect((await marks(e, a, 'type=company_dsa')).body.data.items.map((i: any) => i.id)).toEqual([3]);
+    expect((await marks(e, b, 'type=company_dsa')).body.data.items.map((i: any) => i.id)).toEqual([4]);
+  });
+
+  it('needs a session and refuses bad input', async () => {
+    const e = setup(); const p = await person(e);
+    expect((await marks(e, null, 'type=ai')).status).toBe(401);
+    for (const q of ['', 'type=hld', 'type=ai&status=none', 'type=ai&page=0', 'type=ai&page=401', 'type=ai&page=x', 'type=ai&extra=1']) expect((await marks(e, p, q)).status, q).toBe(400);
+  });
+});
