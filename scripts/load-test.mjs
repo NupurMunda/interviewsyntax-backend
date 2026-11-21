@@ -244,7 +244,9 @@ async function run2() {
   check(Number(budgetRow?.rows_read ?? 0) > 0, 'the dashboard budget recorded what the views read');
   await sql('users', `UPDATE dashboard_budget SET rows_read = 499000 WHERE user_id = ${heavyUser.id}`);
   await new Promise((r) => setTimeout(r, 61_000));   // the per-minute limit starts again; the daily budget does not
+  const beforeCap = await sql('users', `SELECT day, rows_read FROM dashboard_budget WHERE user_id = ${heavyUser.id}`);
   const afterCap = await call(heavyUser, 'GET', '/v1/me/dashboard');
+  say(`- budget rows before: ${JSON.stringify(beforeCap)}; after: ${JSON.stringify(await sql('users', `SELECT day, rows_read FROM dashboard_budget WHERE user_id = ${heavyUser.id}`))}`);
   say(`- the same account with 499,000 of its 500,000 daily rows used: ${afterCap.status} ${afterCap.json?.error?.code ?? ''}`);
   check(afterCap.status === 429 && afterCap.json?.error?.code === 'dashboard_budget', 'once the daily budget is used up the dashboard answers 429 dashboard_budget');
   check(Number(afterCap.headers.get('retry-after')) > 0, 'the budget refusal says when to come back');
