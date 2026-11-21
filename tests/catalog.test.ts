@@ -128,3 +128,40 @@ describe('precomputed coding-question counts match the live count', () => {
     }
   });
 });
+
+describe('company system design and AI lists, and prep facets, match the original queries', () => {
+  const withTable = createStore(run);
+  const withoutTable = createStore((sql, params) => (sql.includes('company_prep_questions') ? Promise.reject(new Error('no such table')) : run(sql, params)));
+  const ids = db.prepare('SELECT id FROM companies').all().map((r) => Number((r as { id: number }).id));
+
+  it('gives the same pages and totals with and without company_prep_questions, for every company', async () => {
+    for (const id of ids) {
+      for (const [limit, offset] of [[20, 0], [3, 1], [50, 40]] as const) {
+        expect(await withTable.listHld(id, { limit, offset }), `hld ${id}`).toEqual(await withoutTable.listHld(id, { limit, offset }));
+        expect(await withTable.listAi(id, { limit, offset }), `ai ${id}`).toEqual(await withoutTable.listAi(id, { limit, offset }));
+      }
+    }
+  });
+
+  it('prep facets (topics, companies, question total) equal what the queries return, and are read once', async () => {
+    const seen: string[] = [];
+    const store = createStore(async (sql, params) => { seen.push(sql); return run(sql, params); });
+    for (const kind of ['ai', 'system-design'] as const) {
+      const category = kind === 'ai' ? 'ai' : 'hld';
+      const listAll = kind === 'system-design';
+      const topics = await run(`SELECT j.value AS name, COUNT(*) AS total, COUNT(qa.resource_id) AS answered FROM resources r JOIN sources s ON s.id = r.source_id JOIN json_each(r.topics) j
+        LEFT JOIN question_answers qa ON qa.resource_id = r.id WHERE r.category = ? AND s.display_mode IN ('full','link') GROUP BY j.value ORDER BY total DESC, name`, [category]);
+      const companies = await run(`SELECT c.slug, c.name, COUNT(DISTINCT r.id) AS total FROM company_resources cr JOIN companies c ON c.id = cr.company_id JOIN resources r ON r.id = cr.resource_id
+        JOIN sources s ON s.id = r.source_id ${listAll ? '' : 'JOIN question_answers qa ON qa.resource_id = r.id '}WHERE r.category = ? AND s.display_mode IN ('full','link') GROUP BY c.id ORDER BY total DESC, c.name`, [category]);
+      const [{ n }] = await run("SELECT COUNT(*) AS n FROM resources r JOIN sources s ON s.id = r.source_id WHERE r.category = ? AND s.display_mode IN ('full','link')", [category]);
+      const first = await store.listPrep(kind, {}, { limit: 5, offset: 0 });
+      expect(first.topics).toEqual(topics.map((r) => ({ name: String(r.name), answered: Number(r.answered), total: Number(r.total) })));
+      expect(first.companies).toEqual(companies.map((r) => ({ slug: String(r.slug), name: String(r.name), total: Number(r.total) })));
+      expect(first.questions).toBe(Number(n));
+      const before = seen.length;
+      const second = await store.listPrep(kind, {}, { limit: 5, offset: 5 });
+      expect(second.topics).toEqual(first.topics);
+      expect(seen.slice(before).some((s) => /json_each\(r\.topics\) j\s+LEFT JOIN question_answers/.test(s))).toBe(false); // facets came from memory
+    }
+  });
+});

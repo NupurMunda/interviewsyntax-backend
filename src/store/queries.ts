@@ -6,6 +6,7 @@ import { CATALOG_TTL_MS, createCatalog } from './catalog';
 
 export type Row = Record<string, unknown>;
 export type Run = (sql: string, params: unknown[]) => Promise<Row[]>;
+interface PrepFacets { questions: number; topics: { name: string; answered: number; total: number }[]; companies: { slug: string; name: string; total: number }[] }
 
 const VISIBLE = "s.display_mode IN ('full','link')";
 
@@ -110,6 +111,22 @@ SELECT r.id AS resource_id,
 FROM resources r JOIN sources s ON s.id = r.source_id
 WHERE ${VISIBLE} AND r.category IN (${SERVED_CATEGORIES})`;
 
+// The system design and AI questions each company asks, one row per company and question (the coding list keeps its time windows
+// and has its own counts above). A company page used to walk every link the company has, coding questions included, to find
+// these (about 11,000 rows for Google, twice: once for the list and once for the count); with this table it reads one page.
+// type_code: 1 AI, 2 system design (the same codes as resource_companies).
+export const COMPANY_PREP_DDL = `CREATE TABLE company_prep_questions (
+  company_id INTEGER NOT NULL REFERENCES companies(id),
+  type_code INTEGER NOT NULL,
+  resource_id INTEGER NOT NULL REFERENCES resources(id),
+  PRIMARY KEY (company_id, type_code, resource_id)
+) WITHOUT ROWID`;
+export const COMPANY_PREP_SELECT = `
+SELECT DISTINCT cr.company_id AS company_id,
+  CASE WHEN r.category IN (${inList(CATEGORIES.ai)}) THEN 1 ELSE 2 END AS type_code, r.id AS resource_id
+FROM company_resources cr JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
+WHERE r.category IN (${inList([...CATEGORIES.ai, ...CATEGORIES.hld])}) AND ${VISIBLE}`;
+
 // A company's question list is ordered by how often it was asked; this index lets D1 read it in that order and stop after one
 // page instead of reading and sorting every question the company has.
 export const DSA_ORDER_INDEX = 'CREATE INDEX idx_cr_company_window_freq ON company_resources(company_id, "window", frequency DESC, resource_id)';
@@ -124,6 +141,7 @@ export const DERIVED_TABLES_SQL = [
   tempTable(SOURCES_DDL, 'company_sources', SOURCES_SELECT),
   tempTable(DSA_COUNTS_DDL, 'company_dsa_counts', DSA_COUNTS_SELECT),
   tempTable(RESOURCE_COMPANIES_DDL, 'resource_companies', RESOURCE_COMPANIES_SELECT),
+  tempTable(COMPANY_PREP_DDL, 'company_prep_questions', COMPANY_PREP_SELECT),
 ].join('\n');
 
 const COMPANY_COLUMNS = 'c.id, c.name, c.slug, st.dsa, st.hld, st.ai, st.behavioral';
@@ -148,13 +166,49 @@ export function createStore(run: Run, now: () => number = Date.now): DataStore {
 
   // Whether this database has the precomputed coding-question counts (one that was loaded before they existed does not;
   // it then counts live, exactly as before). Remembered for an hour, like the catalog.
-  let dsaCounts: { at: number; present: boolean } | undefined;
-  const hasDsaCounts = async () => {
-    if (dsaCounts && now() - dsaCounts.at < CATALOG_TTL_MS) return dsaCounts.present;
-    const present = (await run('SELECT 1 AS x FROM company_dsa_counts LIMIT 1', []).catch(() => [])).length > 0;
-    dsaCounts = { at: now(), present };
+  const presence = new Map<string, { at: number; present: boolean }>();
+  const hasTable = async (table: string) => {
+    const seen = presence.get(table);
+    if (seen && now() - seen.at < CATALOG_TTL_MS) return seen.present;
+    const present = (await run(`SELECT 1 AS x FROM ${table} LIMIT 1`, []).catch(() => [])).length > 0;
+    presence.set(table, { at: now(), present });
     return present;
   };
+  const hasDsaCounts = () => hasTable('company_dsa_counts');
+
+  // The topic and company filters of a prep page (and its question total) do not depend on the page or the filter chosen, and
+  // change only when content is rebuilt: about 7,500 rows read for the AI page each time a different page or topic missed the
+  // CDN. They are kept in memory for an hour per kind (the last good copy is used if a refresh fails).
+  const facetMemo = new Map<string, { at: number; value: PrepFacets }>();
+  async function facets(category: string, listAll: boolean): Promise<PrepFacets> {
+    const hit = facetMemo.get(category);
+    if (hit && now() - hit.at < CATALOG_TTL_MS) return hit.value;
+    try {
+      const [perTopic, perCompany, questions] = await Promise.all([
+        run(
+          `SELECT j.value AS name, COUNT(*) AS total, COUNT(qa.resource_id) AS answered
+           FROM resources r JOIN sources s ON s.id = r.source_id JOIN json_each(r.topics) j
+           LEFT JOIN question_answers qa ON qa.resource_id = r.id
+           WHERE r.category = ? AND ${VISIBLE} GROUP BY j.value ORDER BY total DESC, name`, [category]),
+        // Companies that have at least one listed question (answered ones for AI prep), for the company filter.
+        run(
+          `SELECT c.slug, c.name, COUNT(DISTINCT r.id) AS total
+           FROM company_resources cr JOIN companies c ON c.id = cr.company_id JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
+           ${listAll ? '' : 'JOIN question_answers qa ON qa.resource_id = r.id '}WHERE r.category = ? AND ${VISIBLE} GROUP BY c.id ORDER BY total DESC, c.name`, [category]),
+        total(`SELECT COUNT(*) AS n FROM resources r JOIN sources s ON s.id = r.source_id WHERE r.category = ? AND ${VISIBLE}`, [category]),
+      ]);
+      const value: PrepFacets = {
+        questions,
+        topics: perTopic.map((r) => ({ name: String(r.name), answered: num(r.answered), total: num(r.total) })),
+        companies: perCompany.map((r) => ({ slug: String(r.slug), name: String(r.name), total: num(r.total) })),
+      };
+      facetMemo.set(category, { at: now(), value });
+      return value;
+    } catch (error) {
+      if (hit) return hit.value;
+      throw error;
+    }
+  }
   const one = async (sql: string, params: unknown[] = []) => (await run(sql, params))[0];
   const total = async (sql: string, params: unknown[]) => num((await one(sql, params))?.n);
 
@@ -165,6 +219,13 @@ export function createStore(run: Run, now: () => number = Date.now): DataStore {
     )).map((r) => ({ name: String(r.name), blurb: str(r.blurb), official_source_url: str(r.official_source_url) }));
 
   const categoryPage = async (companyId: number, category: ApiCategory, limit: number, offset: number) => {
+    if (await hasTable('company_prep_questions')) {
+      const code = category === 'ai' ? 1 : 2;
+      const rows = await run(
+        `SELECT r.id, r.title, r.url, r.level AS difficulty, r.topics FROM company_prep_questions q JOIN resources r ON r.id = q.resource_id
+         WHERE q.company_id = ? AND q.type_code = ? ORDER BY q.resource_id LIMIT ? OFFSET ?`, [companyId, code, limit, offset]);
+      return { items: rows.map(listItem), total: await total('SELECT COUNT(*) AS n FROM company_prep_questions WHERE company_id = ? AND type_code = ?', [companyId, code]) };
+    }
     const where = `FROM company_resources cr JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
       WHERE cr.company_id = ? AND r.category IN (${inList(CATEGORIES[category as keyof typeof CATEGORIES])}) AND ${VISIBLE}`;
     const rows = await run(
@@ -306,18 +367,7 @@ export function createStore(run: Run, now: () => number = Date.now): DataStore {
            WHERE qi.resource_id IN (${ids.join(',')}) AND ${VISIBLE}`, [],
         )
         : [];
-      const perTopic = await run(
-        `SELECT j.value AS name, COUNT(*) AS total, COUNT(qa.resource_id) AS answered
-         FROM resources r JOIN sources s ON s.id = r.source_id JOIN json_each(r.topics) j
-         LEFT JOIN question_answers qa ON qa.resource_id = r.id
-         WHERE r.category = ? AND ${VISIBLE} GROUP BY j.value ORDER BY total DESC, name`, [category],
-      );
-      // Companies that have at least one listed question (answered ones for AI prep), for the company filter.
-      const perCompany = await run(
-        `SELECT c.slug, c.name, COUNT(DISTINCT r.id) AS total
-         FROM company_resources cr JOIN companies c ON c.id = cr.company_id JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
-         ${listAll ? '' : 'JOIN question_answers qa ON qa.resource_id = r.id '}WHERE r.category = ? AND ${VISIBLE} GROUP BY c.id ORDER BY total DESC, c.name`, [category],
-      );
+      const facet = await facets(category, listAll);
       return {
         items: rows.map((r) => ({
           id: num(r.id), title: String(r.title), topics: topics(r.topics), written: str(r.written),
@@ -326,9 +376,9 @@ export function createStore(run: Run, now: () => number = Date.now): DataStore {
           links: linkRows.filter((l) => num(l.resource_id) === num(r.id)).map((l) => ({ label: String(l.label), url: String(l.url) })),
         })),
         total: await total(`SELECT COUNT(*) AS n ${where}`, params),
-        questions: await total(`SELECT COUNT(*) AS n FROM resources r JOIN sources s ON s.id = r.source_id WHERE r.category = ? AND ${VISIBLE}`, [category]),
-        topics: perTopic.map((r) => ({ name: String(r.name), answered: num(r.answered), total: num(r.total) })),
-        companies: perCompany.map((r) => ({ slug: String(r.slug), name: String(r.name), total: num(r.total) })),
+        questions: facet.questions,
+        topics: facet.topics,
+        companies: facet.companies,
       };
     },
 
