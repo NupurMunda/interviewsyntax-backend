@@ -65,12 +65,12 @@ describe('company catalog reads the database rarely and fails soft', () => {
     return { seen, run: (async (sql: string, params: unknown[]) => { seen.push(sql); return run(sql, params); }) as typeof run };
   };
 
-  it('reads twice (companies, edges) for any number of pages, searches and graphs within the hour', async () => {
+  it('reads once (the stored catalog row) for any number of pages, searches and graphs within the hour', async () => {
     const c = counting();
     const catalog = createCatalog(c.run);
     await Promise.all([catalog.list(undefined, 24, 0), catalog.list('a', 5, 0), catalog.graph(10)]);
     for (let i = 0; i < 20; i++) { await catalog.list(undefined, 24, i); await catalog.graph(i + 1); }
-    expect(c.seen).toHaveLength(2);
+    expect(c.seen).toHaveLength(1);
   });
 
   it('reloads after the hour, and keeps serving the old copy if the reload fails', async () => {
@@ -81,16 +81,16 @@ describe('company catalog reads the database rarely and fails soft', () => {
     const first = await catalog.list(undefined, 24, 0);
     clock = 999;
     await catalog.list(undefined, 24, 0);
-    expect(c.seen).toHaveLength(2);
+    expect(c.seen).toHaveLength(1);
     clock = 1001;
     await catalog.list(undefined, 24, 0);
-    expect(c.seen).toHaveLength(4);
+    expect(c.seen).toHaveLength(2);
     broken = true;
     clock = 5000;
     expect(await catalog.list(undefined, 24, 0)).toEqual(first);
     broken = false;
     expect(await catalog.list(undefined, 24, 0)).toEqual(first);
-    expect(c.seen).toHaveLength(6);
+    expect(c.seen).toHaveLength(3);
   });
 
   it('fails (rather than inventing data) when nothing has ever loaded', async () => {
@@ -163,5 +163,41 @@ describe('company system design and AI lists, and prep facets, match the origina
       expect(second.topics).toEqual(first.topics);
       expect(seen.slice(before).some((s) => /json_each\(r\.topics\) j\s+LEFT JOIN question_answers/.test(s))).toBe(false); // facets came from memory
     }
+  });
+});
+
+describe('content_blobs (one stored row each) match the live queries', () => {
+  const noBlobs = (sql: string, params: unknown[]) => (sql.includes('content_blobs') ? Promise.reject(new Error('no such table')) : run(sql, params));
+  const seen: string[] = [];
+  const counting = async (sql: string, params: unknown[]) => { seen.push(sql); return run(sql, params); };
+
+  it('has a catalog row and a prep-facets row per kind', async () => {
+    const names = (await run('SELECT name FROM content_blobs ORDER BY name', [])).map((r) => String(r.name));
+    expect(names).toEqual(['catalog', 'prep_facets:ai', 'prep_facets:hld']);
+  });
+
+  it('gives the same company list and graph from the stored row as from the live queries', async () => {
+    const stored = createCatalog(run);
+    const live = createCatalog(noBlobs);
+    for (const [q, limit, offset] of [[undefined, 24, 0], [undefined, 5, 5], ['a', 10, 0], ['zzzz', 10, 0]] as const) {
+      expect(await stored.list(q, limit, offset)).toEqual(await live.list(q, limit, offset));
+    }
+    for (const limit of [5, 40, 200]) expect(await stored.graph(limit)).toEqual(await live.graph(limit));
+  });
+
+  it('gives the same prep pages and filters, reading 1 row for the filters instead of the live aggregation', async () => {
+    const stored = createStore(counting);
+    const live = createStore(noBlobs);
+    for (const kind of ['ai', 'system-design'] as const) {
+      const a = await stored.listPrep(kind, {}, { limit: 5, offset: 0 });
+      const b = await live.listPrep(kind, {}, { limit: 5, offset: 0 });
+      expect(a).toEqual(b);
+    }
+    expect(seen.some((s) => /json_each\(r\.topics\) j\s+LEFT JOIN question_answers/.test(s))).toBe(false);
+  });
+
+  it('falls back to the live queries when the stored row is absent (an older database)', async () => {
+    const live = createStore(noBlobs);
+    expect((await live.listPrep('ai', {}, { limit: 1, offset: 0 })).topics.length).toBeGreaterThan(0);
   });
 });

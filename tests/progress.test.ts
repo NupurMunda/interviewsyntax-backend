@@ -359,7 +359,7 @@ describe('large dashboards', () => {
     const file = join(d, 'big.db');
     const db = sqliteDb(file);
     const src = sqliteDb(fixture);
-    for (const r of src.raw.prepare(`SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND tbl_name IN ('sources','resources','companies','company_resources','company_values','company_profiles')`).all() as any[]) db.raw.exec(r.sql);
+    for (const r of src.raw.prepare(`SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND tbl_name IN ('sources','resources','companies','company_resources','company_values','company_profiles','question_answers')`).all() as any[]) db.raw.exec(r.sql);
     db.raw.exec(`INSERT INTO sources (id, name, repo_url, commit_sha, license, display_mode) VALUES (1, 'a', 'u', 'c', 'MIT', 'link'), (2, 'b', 'u', 'c', 'MIT', 'full'), (3, 'h', 'u', 'c', 'MIT', 'hidden')`);
     const cats = [['leetcode', 1500, 1], ['ai', 1300, 2], ['hld', 700, 1], ['system-design', 576, 1]] as const;
     const ins = db.raw.prepare(`INSERT INTO resources (id, source_id, slug, title, category, url, content_md, file_path) VALUES (?, ?, ?, ?, ?, 'u', '', 'f')`);

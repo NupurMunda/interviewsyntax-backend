@@ -2,7 +2,7 @@ import type {
   Answer, AiItem, ApiCategory, CompanyDetail, CompanyRef, Counts, DataStore, DsaItem, Graph, HldItem, ListItem, PrepKind, Profile, ResourceDetail, Solution, Topic, Value,
 } from './types';
 
-import { CATALOG_TTL_MS, createCatalog } from './catalog';
+import { BLOB_TTL_MS, CATALOG_TTL_MS, createCatalog } from './catalog';
 
 export type Row = Record<string, unknown>;
 export type Run = (sql: string, params: unknown[]) => Promise<Row[]>;
@@ -127,6 +127,41 @@ SELECT DISTINCT cr.company_id AS company_id,
 FROM company_resources cr JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
 WHERE r.category IN (${inList([...CATEGORIES.ai, ...CATEGORIES.hld])}) AND ${VISIBLE}`;
 
+// The same prep-page filters as the live queries in createStore, with the category given as a placeholder (live) or a literal (blob).
+const facetTopicsSql = (cat: string) => `SELECT j.value AS name, COUNT(*) AS total, COUNT(qa.resource_id) AS answered
+  FROM resources r JOIN sources s ON s.id = r.source_id JOIN json_each(r.topics) j
+  LEFT JOIN question_answers qa ON qa.resource_id = r.id
+  WHERE r.category = ${cat} AND ${VISIBLE} GROUP BY j.value ORDER BY total DESC, name`;
+// Companies that have at least one listed question (answered ones for AI prep), for the company filter.
+const facetCompaniesSql = (cat: string, listAll: boolean) => `SELECT c.slug AS slug, c.name AS name, COUNT(DISTINCT r.id) AS total
+  FROM company_resources cr JOIN companies c ON c.id = cr.company_id JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
+  ${listAll ? '' : 'JOIN question_answers qa ON qa.resource_id = r.id '}WHERE r.category = ${cat} AND ${VISIBLE} GROUP BY c.id ORDER BY total DESC, c.name`;
+const facetQuestionsSql = (cat: string) => `SELECT COUNT(*) AS n FROM resources r JOIN sources s ON s.id = r.source_id WHERE r.category = ${cat} AND ${VISIBLE}`;
+const facetBlobSql = (name: string, cat: string, listAll: boolean) => `SELECT '${name}' AS name, json_object(
+  'questions', (${facetQuestionsSql(`'${cat}'`)}),
+  'topics', json((SELECT COALESCE(json_group_array(json_object('name', name, 'answered', answered, 'total', total)), '[]') FROM (${facetTopicsSql(`'${cat}'`)}))),
+  'companies', json((SELECT COALESCE(json_group_array(json_object('slug', slug, 'name', name, 'total', total)), '[]') FROM (${facetCompaniesSql(`'${cat}'`, listAll)})))
+) AS json`;
+
+// Things every page needs, stored as ONE row each, so a Worker that starts (or whose copy expires) reads 1 row instead of the
+// 1,100 (catalog) or 7,500 (AI prep filters) it took to build them. D1's free allowance counts rows, not bytes.
+//   catalog              every company with its question counts, and the "asked together" edges
+//   prep_facets:ai|hld   topic and company filters and the question total of each prep page
+// Built when content is loaded (export and migration 0005), and compared with the live queries by tests/catalog.test.ts.
+export const CONTENT_BLOBS_DDL = `CREATE TABLE content_blobs (
+  name TEXT PRIMARY KEY,
+  json TEXT NOT NULL
+) WITHOUT ROWID`;
+export const CONTENT_BLOBS_SELECT = `
+SELECT 'catalog' AS name, json_object(
+  'companies', json((SELECT COALESCE(json_group_array(json_object('id', id, 'name', name, 'slug', slug, 'dsa', dsa, 'hld', hld, 'ai', ai, 'behavioral', behavioral, 'has_profile', has_profile)), '[]')
+    FROM (SELECT c.id AS id, c.name AS name, c.slug AS slug, st.dsa AS dsa, st.hld AS hld, st.ai AS ai, st.behavioral AS behavioral, st.has_profile AS has_profile
+          FROM companies c JOIN company_stats st ON st.company_id = c.id ORDER BY c.id))),
+  'edges', json((SELECT COALESCE(json_group_array(json_array(company_a, company_b, weight)), '[]') FROM (SELECT company_a, company_b, weight FROM company_edges ORDER BY company_a, company_b)))
+) AS json
+UNION ALL ${facetBlobSql('prep_facets:ai', 'ai', false)}
+UNION ALL ${facetBlobSql('prep_facets:hld', 'hld', true)}`;
+
 // A company's question list is ordered by how often it was asked; this index lets D1 read it in that order and stop after one
 // page instead of reading and sorting every question the company has.
 export const DSA_ORDER_INDEX = 'CREATE INDEX idx_cr_company_window_freq ON company_resources(company_id, "window", frequency DESC, resource_id)';
@@ -142,6 +177,7 @@ export const DERIVED_TABLES_SQL = [
   tempTable(DSA_COUNTS_DDL, 'company_dsa_counts', DSA_COUNTS_SELECT),
   tempTable(RESOURCE_COMPANIES_DDL, 'resource_companies', RESOURCE_COMPANIES_SELECT),
   tempTable(COMPANY_PREP_DDL, 'company_prep_questions', COMPANY_PREP_SELECT),
+  tempTable(CONTENT_BLOBS_DDL, 'content_blobs', CONTENT_BLOBS_SELECT),
 ].join('\n');
 
 const COMPANY_COLUMNS = 'c.id, c.name, c.slug, st.dsa, st.hld, st.ai, st.behavioral';
@@ -179,30 +215,30 @@ export function createStore(run: Run, now: () => number = Date.now): DataStore {
   // The topic and company filters of a prep page (and its question total) do not depend on the page or the filter chosen, and
   // change only when content is rebuilt: about 7,500 rows read for the AI page each time a different page or topic missed the
   // CDN. They are kept in memory for an hour per kind (the last good copy is used if a refresh fails).
-  const facetMemo = new Map<string, { at: number; value: PrepFacets }>();
+  const facetMemo = new Map<string, { at: number; value: PrepFacets; ttl: number }>();
   async function facets(category: string, listAll: boolean): Promise<PrepFacets> {
     const hit = facetMemo.get(category);
-    if (hit && now() - hit.at < CATALOG_TTL_MS) return hit.value;
+    if (hit && now() - hit.at < hit.ttl) return hit.value;
     try {
+      // One stored row when the database has it (a copy may then be refreshed every 10 minutes at almost no cost) ...
+      const blob = await run('SELECT json FROM content_blobs WHERE name = ?', [`prep_facets:${category}`]).catch(() => []);
+      if (blob.length) {
+        const value = JSON.parse(String(blob[0].json)) as PrepFacets;
+        facetMemo.set(category, { at: now(), value, ttl: BLOB_TTL_MS });
+        return value;
+      }
+      // ... otherwise the live queries (about 7,500 rows for the AI page), so a copy is kept for an hour.
       const [perTopic, perCompany, questions] = await Promise.all([
-        run(
-          `SELECT j.value AS name, COUNT(*) AS total, COUNT(qa.resource_id) AS answered
-           FROM resources r JOIN sources s ON s.id = r.source_id JOIN json_each(r.topics) j
-           LEFT JOIN question_answers qa ON qa.resource_id = r.id
-           WHERE r.category = ? AND ${VISIBLE} GROUP BY j.value ORDER BY total DESC, name`, [category]),
-        // Companies that have at least one listed question (answered ones for AI prep), for the company filter.
-        run(
-          `SELECT c.slug, c.name, COUNT(DISTINCT r.id) AS total
-           FROM company_resources cr JOIN companies c ON c.id = cr.company_id JOIN resources r ON r.id = cr.resource_id JOIN sources s ON s.id = r.source_id
-           ${listAll ? '' : 'JOIN question_answers qa ON qa.resource_id = r.id '}WHERE r.category = ? AND ${VISIBLE} GROUP BY c.id ORDER BY total DESC, c.name`, [category]),
-        total(`SELECT COUNT(*) AS n FROM resources r JOIN sources s ON s.id = r.source_id WHERE r.category = ? AND ${VISIBLE}`, [category]),
+        run(facetTopicsSql('?'), [category]),
+        run(facetCompaniesSql('?', listAll), [category]),
+        total(facetQuestionsSql('?'), [category]),
       ]);
       const value: PrepFacets = {
         questions,
         topics: perTopic.map((r) => ({ name: String(r.name), answered: num(r.answered), total: num(r.total) })),
         companies: perCompany.map((r) => ({ slug: String(r.slug), name: String(r.name), total: num(r.total) })),
       };
-      facetMemo.set(category, { at: now(), value });
+      facetMemo.set(category, { at: now(), value, ttl: CATALOG_TTL_MS });
       return value;
     } catch (error) {
       if (hit) return hit.value;

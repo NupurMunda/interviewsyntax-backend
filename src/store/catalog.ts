@@ -12,9 +12,24 @@ import type { Row, Run } from './queries';
 // If a refresh fails (for example D1 is unavailable) the last good copy keeps being served instead of an error.
 
 interface Company { id: number; slug: string; name: string; counts: Counts; shown: boolean; size: number; lower: string }
-interface Loaded { at: number; companies: Company[]; shown: Company[]; edges: { a: number; b: number; weight: number }[] }
+interface Loaded { at: number; ttl: number; companies: Company[]; shown: Company[]; edges: { a: number; b: number; weight: number }[] }
 
-export const CATALOG_TTL_MS = 60 * 60_000;
+export const CATALOG_TTL_MS = 60 * 60_000; // built from the live queries (about 1,100 rows)
+export const BLOB_TTL_MS = 10 * 60_000;     // read from the one stored row: cheap enough to refresh often
+
+// The catalog as rows: from the single stored row (content_blobs) when the database has it, otherwise from the two live queries.
+export async function loadCatalogRows(run: Run): Promise<{ companies: Row[]; edges: Row[]; fromBlob: boolean }> {
+  const blob = await run("SELECT json FROM content_blobs WHERE name = 'catalog'", []).catch(() => []);
+  if (blob.length) {
+    const parsed = JSON.parse(String(blob[0].json)) as { companies: Row[]; edges: [number, number, number][] };
+    return { companies: parsed.companies, edges: parsed.edges.map(([a, b, weight]) => ({ company_a: a, company_b: b, weight })), fromBlob: true };
+  }
+  const [companies, edges] = await Promise.all([
+    run('SELECT c.id, c.name, c.slug, st.dsa, st.hld, st.ai, st.behavioral, st.has_profile FROM companies c JOIN company_stats st ON st.company_id = c.id', []),
+    run('SELECT company_a, company_b, weight FROM company_edges', []),
+  ]);
+  return { companies, edges, fromBlob: false };
+}
 
 const num = (v: unknown) => Number(v ?? 0);
 const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
@@ -33,20 +48,17 @@ export function createCatalog(run: Run, now: () => number = Date.now, ttlMs = CA
   let loading: Promise<Loaded> | undefined;
 
   async function load(): Promise<Loaded> {
-    const [rows, edgeRows] = await Promise.all([
-      run('SELECT c.id, c.name, c.slug, st.dsa, st.hld, st.ai, st.behavioral, st.has_profile FROM companies c JOIN company_stats st ON st.company_id = c.id', []),
-      run('SELECT company_a, company_b, weight FROM company_edges', []),
-    ]);
+    const { companies: rows, edges: edgeRows, fromBlob } = await loadCatalogRows(run);
     const companies: Company[] = rows.map((r: Row) => {
       const counts = { dsa: num(r.dsa), hld: num(r.hld), ai: num(r.ai), behavioral: num(r.behavioral) };
       const size = counts.dsa + counts.hld + counts.ai;
       return { id: num(r.id), slug: String(r.slug), name: String(r.name), counts, shown: size > 0 || num(r.has_profile) === 1, size, lower: asciiLower(String(r.name)) };
     }).sort((a, b) => byCodePoint(a.name, b.name));
-    return { at: now(), companies, shown: companies.filter((c) => c.shown), edges: edgeRows.map((e) => ({ a: num(e.company_a), b: num(e.company_b), weight: num(e.weight) })) };
+    return { at: now(), ttl: fromBlob ? Math.min(ttlMs, BLOB_TTL_MS) : ttlMs, companies, shown: companies.filter((c) => c.shown), edges: edgeRows.map((e) => ({ a: num(e.company_a), b: num(e.company_b), weight: num(e.weight) })) };
   }
 
   async function get(): Promise<Loaded> {
-    if (loaded && now() - loaded.at < ttlMs) return loaded;
+    if (loaded && now() - loaded.at < loaded.ttl) return loaded;
     loading ??= load().then((l) => (loaded = l)).finally(() => { loading = undefined; });
     try {
       return await loading;

@@ -1,4 +1,5 @@
 import type { Db } from '../db';
+import { BLOB_TTL_MS, loadCatalogRows } from '../store/catalog';
 
 // All SQL for signed-in data lives here as plain functions. The rules that matter are written as SQL, not hidden in
 // layers: docs/PROGRESS-SYNC.md explains the revision rule.
@@ -245,14 +246,14 @@ async function aggregateLegacy(content: Db, IT: string, items: string): Promise<
 // Worker's memory (about 920 rows read once an hour, instead of up to 1,200 on every dashboard view). If a refresh fails the
 // last good copy is used.
 interface DirectoryCompany { id: number; slug: string; name: string; dsa: number; hld: number; ai: number }
-let directoryMemo: { at: number; byId: Map<number, DirectoryCompany>; bySlug: Map<string, DirectoryCompany> } | undefined;
+let directoryMemo: { at: number; ttl: number; byId: Map<number, DirectoryCompany>; bySlug: Map<string, DirectoryCompany> } | undefined;
 export const resetDirectoryMemo = () => { directoryMemo = undefined; };
 async function companyDirectory(content: Db, now: number) {
-  if (directoryMemo && now - directoryMemo.at < DIRECTORY_TTL_MS) return directoryMemo;
+  if (directoryMemo && now - directoryMemo.at < directoryMemo.ttl) return directoryMemo;
   try {
-    const rows = await content.run('SELECT c.id AS id, c.slug AS slug, c.name AS name, st.dsa AS dsa, st.hld AS hld, st.ai AS ai FROM companies c JOIN company_stats st ON st.company_id = c.id', []);
+    const { companies: rows, fromBlob } = await loadCatalogRows((sql, params) => content.run(sql, params));
     const list = rows.map((r) => ({ id: Number(r.id), slug: String(r.slug), name: String(r.name), dsa: Number(r.dsa), hld: Number(r.hld), ai: Number(r.ai) }));
-    directoryMemo = { at: now, byId: new Map(list.map((c) => [c.id, c])), bySlug: new Map(list.map((c) => [c.slug, c])) };
+    directoryMemo = { at: now, ttl: fromBlob ? BLOB_TTL_MS : DIRECTORY_TTL_MS, byId: new Map(list.map((c) => [c.id, c])), bySlug: new Map(list.map((c) => [c.slug, c])) };
   } catch (error) {
     if (!directoryMemo) throw error;
   }

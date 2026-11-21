@@ -16,7 +16,7 @@ const one = (sql) => JSON.parse(wrangler('--json', '--command', sql))[0].results
 
 writeFileSync(join(dir, 'wrangler.toml'), `name = "cmig"\nmain = "x.js"\ncompatibility_date = "2025-01-01"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "local-only"\ndatabase_id = "00000000-0000-0000-0000-000000000000"\n`);
 writeFileSync(join(dir, 'x.js'), 'export default {}');
-for (const f of ['migrations/content/0002_company_counts.sql', 'migrations/down/content/0002_company_counts.sql', 'migrations/content/0003_resource_companies.sql', 'migrations/down/content/0003_resource_companies.sql', 'migrations/content/0004_company_prep_questions.sql', 'migrations/down/content/0004_company_prep_questions.sql']) copyFileSync(join(root, f), join(dir, f.split('/').pop().replace('.sql', f.includes('down') ? '.down.sql' : '.sql')));
+for (const f of ['migrations/content/0002_company_counts.sql', 'migrations/down/content/0002_company_counts.sql', 'migrations/content/0003_resource_companies.sql', 'migrations/down/content/0003_resource_companies.sql', 'migrations/content/0004_company_prep_questions.sql', 'migrations/down/content/0004_company_prep_questions.sql', 'migrations/content/0005_content_blobs.sql', 'migrations/down/content/0005_content_blobs.sql']) copyFileSync(join(root, f), join(dir, f.split('/').pop().replace('.sql', f.includes('down') ? '.down.sql' : '.sql')));
 
 let failed = false;
 const check = (name, ok, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`); failed ||= !ok; };
@@ -65,6 +65,17 @@ try {
   check('migration 0004 builds the identical table', cpFromMigration.rows === cpFromExport.rows && cpFromMigration.body === cpFromExport.body);
   wrangler('--file', '0004_company_prep_questions.down.sql');
   check('the 0004 down script removes it and leaves content untouched', one("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'company_prep_questions'").n === 0 && one('SELECT COUNT(*) AS cr FROM company_resources').cr === touched.cr);
+
+  // 0005: the catalog and prep filters as one row each.
+  const cb = 'SELECT COUNT(*) AS rows, group_concat(name || json) AS body FROM (SELECT * FROM content_blobs ORDER BY name)';
+  const cbFromExport = one(cb);
+  check('the export builds content_blobs', cbFromExport.rows === 3, `${cbFromExport.rows} rows`);
+  wrangler('--command', 'DROP TABLE content_blobs;');
+  wrangler('--file', '0005_content_blobs.sql');
+  const cbFromMigration = one(cb);
+  check('migration 0005 builds the identical table', cbFromMigration.rows === cbFromExport.rows && cbFromMigration.body === cbFromExport.body);
+  wrangler('--file', '0005_content_blobs.down.sql');
+  check('the 0005 down script removes it and leaves content untouched', one("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'content_blobs'").n === 0 && one('SELECT COUNT(*) AS cr FROM company_resources').cr === touched.cr);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
