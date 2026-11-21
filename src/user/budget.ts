@@ -1,9 +1,11 @@
 import type { Db } from '../db';
 
-// The dashboard is the one expensive request: a person who marked everything costs about 113,000 D1 rows read per view
-// (docs/LOAD-TEST-RESULTS.md). D1's read allowance is shared by the whole account, public API included, and rate limits
-// are per Cloudflare location and approximate, so they cannot be the only protection. This is a hard daily budget kept in
-// the users database: per person, and one more for the whole service. It is charged what D1 reports the request read.
+// The dashboard is the one signed-in request that reads more than a few rows: about 3 rows per marked question (one in the
+// users database, two from the content database), so a person who marked everything costs about 12,000 D1 rows read per view
+// (scripts/bench.mjs; it was about 113,000 before the companies of each question were stored with it). D1's read allowance is
+// shared by the whole account, public API included, and rate limits are per Cloudflare location and approximate, so they cannot
+// be the only protection. This is a hard daily budget kept in the users database: per person, and one more for the whole
+// service. It is charged what D1 reports the request read.
 //
 // How: before the expensive queries run, an estimate is RESERVED with one conditional write that fails when the day's cap
 // would be exceeded (so concurrent requests cannot all pass a check at once); afterwards the reservation is corrected to the
@@ -12,11 +14,11 @@ import type { Db } from '../db';
 export const DAY_MS = 86_400_000;
 const SERVICE = 0;
 
-// Fitted to the local measurements in docs/LOAD-TEST-RESULTS.md: 6,661 rows for an account with 25 marked questions and
-// 113,478 for one with all 4,075 marked (a fixed ~6,000 for the company queries plus ~26 per marked question). 6,000 + 27n is
-// a hair above both. Popular questions that many companies ask cost more, which the correction picks up. It is an estimate for
-// the reservation only: what is charged is what D1 reports.
-export const estimateDashboardRows = (marked: number) => 6000 + 27 * marked;
+// Fitted to the local benchmark (scripts/bench.mjs, content from the real knowledge base): 25 marked questions read 90 rows warm and
+// 1,016 on the first view after a Worker starts (it also fills the company names and totals kept in memory, about 1,100 rows);
+// all 4,075 marked read 12,300. So 1,200 plus 4 per marked question is above both. It is an estimate for the reservation only:
+// what is charged is what D1 reports.
+export const estimateDashboardRows = (marked: number) => 1200 + 4 * marked;
 
 export class BudgetExceeded extends Error {
   constructor(readonly scope: 'user' | 'service', readonly retryAfterS: number) { super(`dashboard budget used up (${scope})`); }

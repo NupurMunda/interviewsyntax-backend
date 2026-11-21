@@ -346,9 +346,9 @@ describe('dashboard', () => {
     const e = setup(); const p = await person(e);
     await put(e, p, 3, 'done', 0);
     e.users.calls = 0; e.content.calls = 0; await call(e, 'GET', '/dashboard', p);
-    expect([e.users.calls <= 5, e.content.calls <= 3]).toEqual([true, true]); // users: session lookup, one batch, two budget reservations, one analytics counter; content: two calls + first-time totals
+    expect([e.users.calls <= 5, e.content.calls <= 6]).toEqual([true, true]); // users: session lookup, one batch, two budget reservations, one analytics counter; content: the marked-question rows plus first-time probes and memory fills (table check, totals, company names); first-time totals
     e.users.calls = 0; e.content.calls = 0; await call(e, 'GET', '/dashboard', p);
-    expect(e.content.calls).toBeLessThanOrEqual(2); // totals now come from memory
+    expect(e.content.calls).toBeLessThanOrEqual(1); // totals, company names and the table check now come from memory: one read of the marked questions
   });
 });
 
@@ -406,14 +406,24 @@ describe('large dashboards', () => {
     for (const c of d.companies) { const x = expectCo.get(Number(c.slug.slice(3)))!; expect([c.dsa.done, c.hld.done, c.ai.done]).toEqual([x.dsa, x.hld, x.ai]); }
     // Limits: calls to each database, bound parameters per statement (D1 allows 100) and parameter size (D1 allows 2 MB).
     expect(e.users.calls).toBeLessThanOrEqual(5); // session lookup, one batch, two budget reservations, one analytics counter
-    expect(e.content.calls).toBeLessThanOrEqual(4);
+    expect(e.content.calls).toBeLessThanOrEqual(6);
+    // Fast path: one row per marked question from resource_companies, and no join through the company link table.
+    expect(e.content.log.some((s) => /FROM it JOIN resource_companies/.test(s.sql))).toBe(true);
+    expect(e.content.log.some((s) => /JOIN company_resources/.test(s.sql))).toBe(false);
     for (const s of e.content.log) {
       expect(s.params.length).toBeLessThanOrEqual(100);
       expect(s.params.every((p: unknown) => typeof p !== 'string' || p.length < 1_000_000)).toBe(true);
       expect(s.sql.length).toBeLessThan(100_000);
     }
     expect(ms).toBeLessThan(3000);
-    // The per-company statement must use the resource index, not scan the link table.
+    // A database loaded before resource_companies existed must give the identical answer through the original joins,
+    // and the per-company join there must use the resource index, not scan the link table.
+    e.content.raw.exec('DROP TABLE temp.resource_companies');
+    resetDashboardMemo();
+    e.content.log.length = 0;
+    const legacy = await call(e, 'GET', '/dashboard', p);
+    expect(legacy.status).toBe(200);
+    expect((await legacy.json() as any).data).toEqual(d);
     const heavy = e.content.log.find((s) => /JOIN company_resources/.test(s.sql) && /COUNT\(DISTINCT/.test(s.sql))!;
     const plan = e.content.raw.prepare(`EXPLAIN QUERY PLAN ${heavy.sql}`).all(...heavy.params).map((r: any) => r.detail).join(' | ');
     expect(plan).toMatch(/SEARCH cr USING (COVERING )?INDEX idx_cr_resource/);

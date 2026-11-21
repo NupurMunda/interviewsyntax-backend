@@ -1,4 +1,4 @@
-// Proves migrations/content/0002_company_counts.sql on the real local D1 engine (throwaway directory, nothing remote):
+// Proves migrations/content/0002_company_counts.sql and 0003_resource_companies.sql on the real local D1 engine (throwaway directory, nothing remote):
 // load content exactly as an old database had it (no counts table, no ordering index), apply the migration, and check that
 // the table it builds is identical to the one the export builds, that the index exists, and that the down script undoes it.
 // Usage: npm run test:content-migration   (optionally KB_DB_PATH=<kb.db> to use real content instead of the fixture)
@@ -16,7 +16,7 @@ const one = (sql) => JSON.parse(wrangler('--json', '--command', sql))[0].results
 
 writeFileSync(join(dir, 'wrangler.toml'), `name = "cmig"\nmain = "x.js"\ncompatibility_date = "2025-01-01"\n[[d1_databases]]\nbinding = "DB"\ndatabase_name = "local-only"\ndatabase_id = "00000000-0000-0000-0000-000000000000"\n`);
 writeFileSync(join(dir, 'x.js'), 'export default {}');
-for (const f of ['migrations/content/0002_company_counts.sql', 'migrations/down/content/0002_company_counts.sql']) copyFileSync(join(root, f), join(dir, f.split('/').pop().replace('.sql', f.includes('down') ? '.down.sql' : '.sql')));
+for (const f of ['migrations/content/0002_company_counts.sql', 'migrations/down/content/0002_company_counts.sql', 'migrations/content/0003_resource_companies.sql', 'migrations/down/content/0003_resource_companies.sql']) copyFileSync(join(root, f), join(dir, f.split('/').pop().replace('.sql', f.includes('down') ? '.down.sql' : '.sql')));
 
 let failed = false;
 const check = (name, ok, detail = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`); failed ||= !ok; };
@@ -43,6 +43,17 @@ try {
   check('the down script removes both', hasIndex() === 0 && one("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'company_dsa_counts'").n === 0);
   const after = one('SELECT COUNT(*) AS cr FROM company_resources');
   check('and still leaves content untouched', after.cr === touched.cr);
+
+  // 0003: the dashboard's one-row-per-question table.
+  const rc = "SELECT COUNT(*) AS rows, group_concat(resource_id || ':' || type_code || ':' || company_ids, '|') AS body FROM (SELECT * FROM resource_companies ORDER BY resource_id)";
+  const rcFromExport = one(rc);
+  check('the export builds resource_companies', rcFromExport.rows > 0, `${rcFromExport.rows} rows`);
+  wrangler('--command', 'DROP TABLE resource_companies;');
+  wrangler('--file', '0003_resource_companies.sql');
+  const rcFromMigration = one(rc);
+  check('migration 0003 builds the identical table', rcFromMigration.rows === rcFromExport.rows && rcFromMigration.body === rcFromExport.body);
+  wrangler('--file', '0003_resource_companies.down.sql');
+  check('the 0003 down script removes it and leaves content untouched', one("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'resource_companies'").n === 0 && one('SELECT COUNT(*) AS cr FROM company_resources').cr === touched.cr);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -89,7 +89,7 @@ export interface Dashboard { totals: Record<QuestionType, Counts>; companies: Da
 // Public totals change only when content is rebuilt, so a few minutes of memory in the Worker isolate saves a table scan per view.
 let totalsMemo: { at: number; value: Record<QuestionType, number> } | undefined;
 const TOTALS_TTL_MS = 5 * 60_000;
-export const resetDashboardMemo = () => { totalsMemo = undefined; };
+export const resetDashboardMemo = () => { totalsMemo = undefined; directoryMemo = undefined; resourceCompaniesMemo = undefined; };
 
 // The number of visible questions per category, counted ONCE when the content is loaded (scripts/export-d1.mjs appends
 // CONTENT_TOTALS_FILL to the import, so D1 counts the rows it has just been given and the totals cannot differ from them).
@@ -126,6 +126,78 @@ export async function dashboard(users: Db, content: Db, userId: number, now: num
   const items = JSON.stringify(progressRows.map((r) => [Number(r.question_id), TYPE_CODE[r.question_type as QuestionType], r.status === 'done' ? 1 : 2, Number(r.updated_at)]));
   const IT = `WITH it AS (SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS t, json_extract(value, '$[2]') AS s, json_extract(value, '$[3]') AS u FROM json_each(?))`;
 
+  // Nothing marked: nothing to look up (a person who only tracks companies still gets their rows, with zero counts).
+  const agg: Aggregate = !progressRows.length ? { byType: new Map(), byCompany: new Map() }
+    : (await hasResourceCompanies(content, now)) ? await aggregateFast(content, IT, items) : await aggregateLegacy(content, IT, items);
+  const totals = await contentTotals(content, now);
+
+  const countOf = (byType: Map<number, number>, t: number, s: number) => byType.get(t * 10 + s) ?? 0;
+  const result: Dashboard = {
+    totals: Object.fromEntries(QUESTION_TYPES.map((q) => [q, { done: countOf(agg.byType, TYPE_CODE[q], 1), revisit: countOf(agg.byType, TYPE_CODE[q], 2), total: totals[q] }])) as Dashboard['totals'],
+    companies: [],
+  };
+
+  const explicit = new Map(companyRows.map((r) => [String(r.company_slug), { tracked: r.tracked === 1, updatedAt: Number(r.updated_at) }]));
+  if (!agg.byCompany.size && !explicit.size) return result;
+
+  const directory = await companyDirectory(content, now);
+  const wanted = new Set<number>(agg.byCompany.keys());
+  for (const slug of explicit.keys()) { const c = directory.bySlug.get(slug); if (c) wanted.add(c.id); }
+
+  for (const id of wanted) {
+    const c = directory.byId.get(id);
+    if (!c) continue; // a company without a statistics row is not shown anywhere
+    const row = explicit.get(c.slug);
+    const found = agg.byCompany.get(id);
+    const last = found?.last;
+    // On the dashboard if tracked, or if there is progress the person has not explicitly hidden since.
+    const visible = row ? row.tracked || (last !== undefined && last > row.updatedAt) : last !== undefined;
+    if (!visible) continue;
+    const per = (t: number, total: number): Counts => ({ done: found?.n.get(t * 10 + 1) ?? 0, revisit: found?.n.get(t * 10 + 2) ?? 0, total });
+    result.companies.push({ slug: c.slug, name: c.name, tracked: !!row?.tracked, dsa: per(0, c.dsa), hld: per(2, c.hld), ai: per(1, c.ai) });
+  }
+  result.companies.sort((a, b) => a.name.localeCompare(b.name));
+  return result;
+}
+
+// ---- what the dashboard needs from the content database ----
+//
+// Marked questions, grouped by kind and status (key: kind * 10 + status, status 1 done / 2 revisit) and, per company that
+// asks any of them, the same counts plus when the person last touched one.
+interface Aggregate { byType: Map<number, number>; byCompany: Map<number, { n: Map<number, number>; last: number }> }
+const add = (m: Map<number, number>, key: number, by = 1) => m.set(key, (m.get(key) ?? 0) + by);
+
+// Whether this database has resource_companies (one loaded before it existed does not: it uses the older joins below).
+let resourceCompaniesMemo: { at: number; present: boolean } | undefined;
+export const resetResourceCompaniesMemo = () => { resourceCompaniesMemo = undefined; };
+async function hasResourceCompanies(content: Db, now: number): Promise<boolean> {
+  if (resourceCompaniesMemo && now - resourceCompaniesMemo.at < TOTALS_TTL_MS) return resourceCompaniesMemo.present;
+  const present = (await content.run('SELECT 1 AS x FROM resource_companies LIMIT 1', []).catch(() => [])).length > 0;
+  resourceCompaniesMemo = { at: now, present };
+  return present;
+}
+
+// One row read per marked question: its kind and the ids of the companies that ask it were worked out when the content was loaded.
+async function aggregateFast(content: Db, IT: string, items: string): Promise<Aggregate> {
+  const rows = await content.run(
+    `${IT} SELECT it.t AS t, it.s AS s, it.u AS u, rc.company_ids AS company_ids FROM it JOIN resource_companies rc ON rc.resource_id = it.id AND rc.type_code = it.t`, [items]);
+  const agg: Aggregate = { byType: new Map(), byCompany: new Map() };
+  for (const r of rows) {
+    const key = Number(r.t) * 10 + Number(r.s);
+    const u = Number(r.u);
+    add(agg.byType, key);
+    for (const id of JSON.parse(String(r.company_ids)) as number[]) {
+      const entry = agg.byCompany.get(id) ?? { n: new Map<number, number>(), last: 0 };
+      add(entry.n, key);
+      if (u > entry.last) entry.last = u;
+      agg.byCompany.set(id, entry);
+    }
+  }
+  return agg;
+}
+
+// The original joins, kept for a database without resource_companies.
+async function aggregateLegacy(content: Db, IT: string, items: string): Promise<Aggregate> {
   const [perType, perCompany] = await content.batch([
     { sql: `${IT} SELECT it.t AS t, it.s AS s, COUNT(*) AS n FROM it JOIN resources r ON r.id = it.id JOIN sources s ON s.id = r.source_id
             WHERE ${VISIBLE} AND ${MATCHES_TYPE} GROUP BY it.t, it.s`, params: [items] },
@@ -133,38 +205,35 @@ export async function dashboard(users: Db, content: Db, userId: number, now: num
             FROM it JOIN resources r ON r.id = it.id JOIN sources s ON s.id = r.source_id JOIN company_resources cr ON cr.resource_id = r.id
             WHERE ${VISIBLE} AND ${MATCHES_TYPE} GROUP BY cr.company_id, it.t, it.s`, params: [items] },
   ]);
-  const totals = await contentTotals(content, now);
-
-  const counts = (t: number, s: number, rows: typeof perType) => Number(rows.find((r) => r.t === t && r.s === s)?.n ?? 0);
-  const result: Dashboard = {
-    totals: Object.fromEntries(QUESTION_TYPES.map((q) => [q, { done: counts(TYPE_CODE[q], 1, perType), revisit: counts(TYPE_CODE[q], 2, perType), total: totals[q] }])) as Dashboard['totals'],
-    companies: [],
-  };
-
-  const lastByCompany = new Map<number, number>();
-  for (const r of perCompany) lastByCompany.set(Number(r.company_id), Math.max(lastByCompany.get(Number(r.company_id)) ?? 0, Number(r.last_updated)));
-  const explicit = new Map(companyRows.map((r) => [String(r.company_slug), { tracked: r.tracked === 1, updatedAt: Number(r.updated_at) }]));
-  if (!lastByCompany.size && !explicit.size) return result;
-
-  const info = await content.run(
-    `SELECT c.id AS id, c.slug AS slug, c.name AS name, st.dsa AS dsa, st.hld AS hld, st.ai AS ai FROM companies c JOIN company_stats st ON st.company_id = c.id
-     WHERE c.id IN (SELECT value FROM json_each(?)) OR c.slug IN (SELECT value FROM json_each(?))`,
-    [JSON.stringify([...lastByCompany.keys()]), JSON.stringify([...explicit.keys()])]);
-
-  for (const c of info) {
-    const id = Number(c.id);
-    const slug = String(c.slug);
-    const row = explicit.get(slug);
-    const last = lastByCompany.get(id);
-    // On the dashboard if tracked, or if there is progress the person has not explicitly hidden since.
-    const visible = row ? row.tracked || (last !== undefined && last > row.updatedAt) : last !== undefined;
-    if (!visible) continue;
-    const per = (t: number, total: unknown): Counts => ({ done: Number(perCompany.find((r) => r.company_id === id && r.t === t && r.s === 1)?.n ?? 0), revisit: Number(perCompany.find((r) => r.company_id === id && r.t === t && r.s === 2)?.n ?? 0), total: Number(total) });
-    result.companies.push({ slug, name: String(c.name), tracked: !!row?.tracked, dsa: per(0, c.dsa), hld: per(2, c.hld), ai: per(1, c.ai) });
+  const agg: Aggregate = { byType: new Map(), byCompany: new Map() };
+  for (const r of perType) add(agg.byType, Number(r.t) * 10 + Number(r.s), Number(r.n));
+  for (const r of perCompany) {
+    const entry = agg.byCompany.get(Number(r.company_id)) ?? { n: new Map<number, number>(), last: 0 };
+    add(entry.n, Number(r.t) * 10 + Number(r.s), Number(r.n));
+    entry.last = Math.max(entry.last, Number(r.last_updated));
+    agg.byCompany.set(Number(r.company_id), entry);
   }
-  result.companies.sort((a, b) => a.name.localeCompare(b.name));
-  return result;
+  return agg;
 }
+
+// Company names and totals, for labelling dashboard rows. They change only when content is rebuilt, so they are kept in the
+// Worker's memory (about 920 rows read once an hour, instead of up to 1,200 on every dashboard view). If a refresh fails the
+// last good copy is used.
+interface DirectoryCompany { id: number; slug: string; name: string; dsa: number; hld: number; ai: number }
+let directoryMemo: { at: number; byId: Map<number, DirectoryCompany>; bySlug: Map<string, DirectoryCompany> } | undefined;
+export const resetDirectoryMemo = () => { directoryMemo = undefined; };
+async function companyDirectory(content: Db, now: number) {
+  if (directoryMemo && now - directoryMemo.at < DIRECTORY_TTL_MS) return directoryMemo;
+  try {
+    const rows = await content.run('SELECT c.id AS id, c.slug AS slug, c.name AS name, st.dsa AS dsa, st.hld AS hld, st.ai AS ai FROM companies c JOIN company_stats st ON st.company_id = c.id', []);
+    const list = rows.map((r) => ({ id: Number(r.id), slug: String(r.slug), name: String(r.name), dsa: Number(r.dsa), hld: Number(r.hld), ai: Number(r.ai) }));
+    directoryMemo = { at: now, byId: new Map(list.map((c) => [c.id, c])), bySlug: new Map(list.map((c) => [c.slug, c])) };
+  } catch (error) {
+    if (!directoryMemo) throw error;
+  }
+  return directoryMemo;
+}
+const DIRECTORY_TTL_MS = 60 * 60_000;
 
 // ---- maintenance ----
 

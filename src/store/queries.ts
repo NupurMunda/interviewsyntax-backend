@@ -94,6 +94,22 @@ SELECT cr.company_id AS company_id, cr."window" AS "window", '*' AS level, COUNT
 UNION ALL
 SELECT cr.company_id, cr."window", r.level, COUNT(*) ${DSA_ROWS} AND r.level IS NOT NULL GROUP BY cr.company_id, cr."window", r.level`;
 
+// For the signed-in dashboard: one row per visible question with its kind (0 coding, 1 AI, 2 system design: the codes in
+// src/user/queries.ts) and the ids of every company that asks it. The dashboard used to join each marked question to each of
+// those companies, row by row (a person who marked 25 popular coding questions read about 5,400 rows, one who marked all
+// 4,075 about 113,000). With the companies in one row per question it reads one row per marked question.
+export const RESOURCE_COMPANIES_DDL = `CREATE TABLE resource_companies (
+  resource_id INTEGER PRIMARY KEY REFERENCES resources(id),
+  type_code INTEGER NOT NULL,
+  company_ids TEXT NOT NULL
+)`;
+export const RESOURCE_COMPANIES_SELECT = `
+SELECT r.id AS resource_id,
+  CASE WHEN r.category IN (${inList(CATEGORIES.dsa)}) THEN 0 WHEN r.category IN (${inList(CATEGORIES.ai)}) THEN 1 ELSE 2 END AS type_code,
+  COALESCE((SELECT json_group_array(company_id) FROM (SELECT DISTINCT cr.company_id AS company_id FROM company_resources cr WHERE cr.resource_id = r.id ORDER BY cr.company_id)), '[]') AS company_ids
+FROM resources r JOIN sources s ON s.id = r.source_id
+WHERE ${VISIBLE} AND r.category IN (${SERVED_CATEGORIES})`;
+
 // A company's question list is ordered by how often it was asked; this index lets D1 read it in that order and stop after one
 // page instead of reading and sorting every question the company has.
 export const DSA_ORDER_INDEX = 'CREATE INDEX idx_cr_company_window_freq ON company_resources(company_id, "window", frequency DESC, resource_id)';
@@ -107,6 +123,7 @@ export const DERIVED_TABLES_SQL = [
   tempTable(EDGES_DDL, 'company_edges', EDGES_SELECT),
   tempTable(SOURCES_DDL, 'company_sources', SOURCES_SELECT),
   tempTable(DSA_COUNTS_DDL, 'company_dsa_counts', DSA_COUNTS_SELECT),
+  tempTable(RESOURCE_COMPANIES_DDL, 'resource_companies', RESOURCE_COMPANIES_SELECT),
 ].join('\n');
 
 const COMPANY_COLUMNS = 'c.id, c.name, c.slug, st.dsa, st.hld, st.ai, st.behavioral';

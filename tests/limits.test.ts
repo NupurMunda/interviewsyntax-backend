@@ -10,7 +10,7 @@ import { sqliteDb } from '../src/db-sqlite';
 import { memoryRateLimiter, type RateLimiter } from '../src/rate-limit';
 import { DERIVED_TABLES_SQL } from '../src/store/queries';
 import { StoreUnavailableError } from '../src/store/types';
-import { DAY_MS, pruneBudget } from '../src/user/budget';
+import { DAY_MS, pruneBudget, estimateDashboardRows } from '../src/user/budget';
 import { CONTENT_TOTALS_DDL, CONTENT_TOTALS_FILL, resetDashboardMemo } from '../src/user/queries';
 
 // What this file proves: one account (or all of them together) cannot use up the shared D1 read allowance through the
@@ -103,11 +103,11 @@ describe('dashboard daily read budget', () => {
   });
 
   it('keeps one account from affecting another account, and caps the whole service', async () => {
-    const e = setup({ perCall: 100_000, env: { DASHBOARD_USER_DAILY_ROWS: '2000000', DASHBOARD_GLOBAL_DAILY_ROWS: '900000' } });
+    const e = setup({ perCall: 100_000, env: { DASHBOARD_USER_DAILY_ROWS: '2000000', DASHBOARD_GLOBAL_DAILY_ROWS: '600000' } });
     const [a, b, c] = [await person(e), await person(e), await person(e)];
-    expect((await get(e, '/dashboard', a)).status).toBe(200);   // 400,000 read
-    expect((await get(e, '/dashboard', b)).status).toBe(200);   // 800,000
-    expect((await get(e, '/dashboard', b)).status).toBe(200);   // reserved while under 900,000; it brings the service over
+    expect((await get(e, '/dashboard', a)).status).toBe(200);   // 400,000 read (the first view also fills the Worker's memory: four content calls)
+    expect((await get(e, '/dashboard', b)).status).toBe(200);   // 500,000 (one content call now)
+    expect((await get(e, '/dashboard', b)).status).toBe(200);   // 600,000: reserved while under the cap; it brings the service to it
     const third = await get(e, '/dashboard', c);                // nobody can reserve more today
     expect(third.status).toBe(429);
     expect((await third.json() as { error: { message: string } }).error.message).toMatch(/very busy/);
@@ -119,12 +119,12 @@ describe('dashboard daily read budget', () => {
   });
 
   it('cannot be passed by many requests at the same moment (the reservation is one conditional write)', async () => {
-    const e = setup({ env: { DASHBOARD_USER_DAILY_ROWS: '14000' } });   // estimate for 3 marked questions is 6,081: two fit, a third does not
+    const e = setup({ env: { DASHBOARD_USER_DAILY_ROWS: '3000' } });   // estimate for 3 marked questions is 1,212: two fit, a third does not
     const p = await person(e);
     const answers = await Promise.all(Array.from({ length: 12 }, () => get(e, '/dashboard', p)));
     expect(statuses(answers).filter((s) => s === 200)).toHaveLength(2);
     expect(statuses(answers).filter((s) => s === 429)).toHaveLength(10);
-    expect(budget(e, p.id)[0].rows_read).toBeLessThanOrEqual(14000);
+    expect(budget(e, p.id)[0].rows_read).toBeLessThanOrEqual(3000);
   });
 
   it('corrects the estimate to the rows the database really read', async () => {
@@ -132,14 +132,14 @@ describe('dashboard daily read budget', () => {
     const p = await person(e);
     expect((await get(e, '/dashboard', p)).status).toBe(200);
     expect(budget(e, p.id)[0].rows_read).toBe(e.tally.rows);        // true-up, up or down
-    expect(budget(e, p.id)[0].rows_read).not.toBe(6000 + 27 * 3);
+    expect(budget(e, p.id)[0].rows_read).not.toBe(estimateDashboardRows(3));
   });
 
   it('keeps the estimate where the database reports no row counts', async () => {
     const e = setup();                                              // plain SQLite adapter: no meta
     const p = await person(e);
     expect((await get(e, '/dashboard', p)).status).toBe(200);
-    expect(budget(e, p.id)[0].rows_read).toBe(6000 + 27 * 3);
+    expect(budget(e, p.id)[0].rows_read).toBe(estimateDashboardRows(3));
   });
 
   it('gives the reservation back when the request fails, and never charges a refused or failed view', async () => {
