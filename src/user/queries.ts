@@ -127,33 +127,32 @@ async function contentTotals(content: Db, now: number): Promise<Record<QuestionT
 // visible question of the right kind) are kept in storage but never counted.
 // `beforeContent` runs once the person's own rows are known and before the expensive content queries (it may throw to stop).
 export async function dashboard(users: Db, content: Db, userId: number, now: number, beforeContent?: (marked: number) => Promise<void>, maxMarks = FULL_BREAKDOWN_MARKS): Promise<Dashboard> {
+  // The marks come back from SQLite already packed as the one JSON parameter the content queries take, [[id,kind,status,when],...], and a count:
+  // reading and decoding up to 500 rows and rebuilding them in JavaScript cost about 2 of the 6-8 ms of Worker CPU a dashboard took on Cloudflare
+  // (docs/STAGING-STATUS.md). Every value is an integer or a fixed code, so the text needs no escaping. Row order does not matter to the counts.
+  const MARKS = `FROM user_progress WHERE user_id = ? AND status IN ('done', 'revisit')`;
+  const PACK = (order: string) => `SELECT COUNT(*) AS n, '[' || COALESCE(group_concat('[' || question_id || ',' || CASE question_type WHEN 'company_dsa' THEN 0 WHEN 'ai' THEN 1 ELSE 2 END
+    || ',' || CASE status WHEN 'done' THEN 1 ELSE 2 END || ',' || updated_at || ']'), '') || ']' AS items
+    FROM (SELECT question_type, question_id, status, updated_at ${MARKS}${order} LIMIT ?)`;
   // One more than the cap, so that going over it is noticed. Ordering is only paid for by an account that is over (it costs a row read per mark).
-  const MARKS = `SELECT question_type, question_id, status, updated_at FROM user_progress WHERE user_id = ? AND status IN ('done', 'revisit')`;
   const [first, companyRows] = await users.batch([
-    { sql: `${MARKS} LIMIT ?`, params: [userId, maxMarks + 1] },
+    { sql: PACK(''), params: [userId, maxMarks + 1] },
     { sql: 'SELECT company_slug, tracked, updated_at FROM user_companies WHERE user_id = ?', params: [userId] },
   ]);
-  const partial = first.length > maxMarks;
+  const partial = Number(first[0].n) > maxMarks;
   // Over the cap: the most recent marks (ties broken the same way every time) for the breakdown, and a small grouped query (at most six rows)
   // so the totals still count every mark.
   const [recent, kinds] = partial ? await users.batch([
-    { sql: `${MARKS} ORDER BY updated_at DESC, question_id DESC, question_type LIMIT ?`, params: [userId, maxMarks] },
+    { sql: PACK(' ORDER BY updated_at DESC, question_id DESC, question_type'), params: [userId, maxMarks] },
     { sql: `SELECT question_type, status, COUNT(*) AS n FROM user_progress WHERE user_id = ? AND status IN ('done', 'revisit') GROUP BY question_type, status`, params: [userId] },
   ]) : [first, []];
-  const counted = recent;
-  await beforeContent?.(partial ? kinds.reduce((sum, r) => sum + Number(r.n), 0) : first.length);
-  // The marks as one JSON parameter, written directly: building and stringifying thousands of small arrays took about 2.7 ms of CPU
-  // for an account with every question marked, this takes a fraction of that. Every value is an integer from the database or a fixed code.
-  let items = '[';
-  for (let i = 0; i < counted.length; i++) {
-    const r = counted[i];
-    items += `${i ? ',' : ''}[${Number(r.question_id)},${TYPE_CODE[r.question_type as QuestionType]},${r.status === 'done' ? 1 : 2},${Number(r.updated_at)}]`;
-  }
-  items += ']';
+  const counted = Number(recent[0].n);
+  const items = String(recent[0].items);
+  await beforeContent?.(partial ? kinds.reduce((sum, r) => sum + Number(r.n), 0) : counted);
   const IT = `WITH it AS (SELECT json_extract(value, '$[0]') AS id, json_extract(value, '$[1]') AS t, json_extract(value, '$[2]') AS s, json_extract(value, '$[3]') AS u FROM json_each(?))`;
 
   // Nothing marked: nothing to look up (a person who only tracks companies still gets their rows, with zero counts).
-  const agg: Aggregate = !counted.length ? { byType: new Map(), byCompany: new Map() }
+  const agg: Aggregate = !counted ? { byType: new Map(), byCompany: new Map() }
     : (await hasResourceCompanies(content, now)) ? await aggregateFast(content, IT, items) : await aggregateLegacy(content, IT, items);
   if (partial) { // the totals of ALL marks (each mark counted by its own kind and status; the breakdown below covers only the recent ones)
     agg.byType = new Map();

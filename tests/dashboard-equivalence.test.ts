@@ -104,7 +104,7 @@ describe('dashboard: an account above the breakdown cap stays cheap and honest',
     const insertRecent = recent.raw.prepare("INSERT INTO user_progress (user_id, question_type, question_id, status, rev, last_op, updated_at) VALUES (1, ?, ?, ?, 1, 'o', ?)");
     questions.forEach((q, i) => { if (i >= questions.length - cap) insertRecent.run(TYPE_OF[q.category], q.id, i % 4 === 0 ? 'revisit' : 'done', 1000 + i); });
     resetDashboardMemo();
-    const reference = await dashboard(recent, db, 1, 50_000_000);
+    const reference = await dashboard(recent, db, 1, 50_000_000, undefined, Number.MAX_SAFE_INTEGER);
     expect(capped.companies).toEqual(reference.companies);
   });
 });

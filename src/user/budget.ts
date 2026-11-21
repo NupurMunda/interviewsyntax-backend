@@ -1,5 +1,4 @@
 import type { Db } from '../db';
-import { FULL_BREAKDOWN_MARKS } from './queries';
 
 // The dashboard is the one signed-in request that reads more than a few rows: about 3 rows per marked question (one in the
 // users database, two from the content database), so a person who marked everything costs about 12,000 D1 rows read per view
@@ -15,12 +14,11 @@ import { FULL_BREAKDOWN_MARKS } from './queries';
 export const DAY_MS = 86_400_000;
 const SERVICE = 0;
 
-// Fitted to the local benchmark (scripts/bench.mjs, content from the real knowledge base): 25 marked questions read 90 rows warm and
-// 1,016 on the first view after a Worker starts (it also fills the company names and totals kept in memory, about 1,100 rows);
-// all 4,075 marked (over the breakdown cap) read 23,900, 2,500 about 8,600. So 1,200 plus 4 per marked question is above both. It is an estimate for the reservation only:
-// what is charged is what D1 reports.
-// An account over FULL_BREAKDOWN_MARKS also reads its marks again to order them and to total them (about 3 more rows per mark: 4,075 marked read 23,900).
-export const estimateDashboardRows = (marked: number) => 1200 + 4 * marked + (marked > FULL_BREAKDOWN_MARKS ? 3 * marked : 0);
+// Fitted to the rows D1 itself reported on the staging Worker (docs/STAGING-STATUS.md), per view with the breakdown capped at FULL_BREAKDOWN_MARKS:
+// 100 marked 1,660 rows, 500 marked 4,220, 1,000 marked 5,500, 2,181 marked 11,600, 3,000 marked 14,900 (the first view after a Worker starts also
+// fills the company names and totals kept in memory, about 1,100 rows). 1,300 plus 6 per marked question is above all of them. It is an estimate for
+// the reservation only: what is charged is what D1 reports.
+export const estimateDashboardRows = (marked: number) => 1300 + 6 * marked;
 
 export class BudgetExceeded extends Error {
   constructor(readonly scope: 'user' | 'service', readonly retryAfterS: number) { super(`dashboard budget used up (${scope})`); }

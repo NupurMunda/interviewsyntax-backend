@@ -67,8 +67,8 @@ const day = (ms: number) => Math.floor(ms / DAY_MS);
 const caps = (user: number, service = 1_000_000_000) => ({ user, service });
 
 describe('the estimate', () => {
-  it('is close to what the dashboard really read in the local measurements (light 25 marked, heavy 4,075 marked)', () => {
-    const measured: [number, number][] = [[25, 1016], [2500, 9000], [4075, 23876]]; // scripts/bench.mjs, first view after a Worker starts (2,500: an interpolation, the largest account below the cap) (docs/FREE-TIER-PLAN.md)
+  it('is close to what D1 reported the dashboard really read on the staging Worker (25 to 3,000 marked)', () => {
+    const measured: [number, number][] = [[25, 1016], [100, 1661], [500, 4220], [1000, 5500], [2181, 11596], [3000, 14863]]; // rows_read per view, docs/STAGING-STATUS.md
     for (const [marked, actual] of measured) {
       const estimate = estimateDashboardRows(marked);
       expect(estimate).toBeGreaterThanOrEqual(actual);            // never below what was measured
