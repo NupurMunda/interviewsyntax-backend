@@ -78,3 +78,48 @@ Priorities: public browsing, then progress writes, then dashboards, then analyti
 
 ## CI/CD without paid infrastructure
 Workers Builds Free (3,000 min/month, one concurrent build) and GitHub Actions free minutes are enough: a full backend test run is about 1 to 3 minutes, so even 100 runs a month is a small fraction. Frontend: Netlify's free build runs `node --test` (124 tests, no dependencies; measured locally). Proposed `netlify.toml` change (not made): `command = "node --test"` under `[build]`, plus `NODE_VERSION = "22"`; `publish` and `functions` stay as they are, and a failing test leaves the current deploy live. See `CI-CD.md` for the Cloudflare side (production branch `production`).
+
+## Results of the local implementation (stages 1 to 6)
+
+Everything below was measured on this computer against the real knowledge base (`kb-new21.db`) with the real Worker code on a local D1 (`npm run bench`, `npm run bench:cpu`). Nothing is deployed, no production database was touched and `AUTH_ENABLED` is unchanged. **Measured** means a benchmark number; **projection** means arithmetic on those numbers.
+
+### Correction to the earlier plan
+The "fixed 6,000 rows per dashboard" was an artefact of fitting a line through two load-test points. A light account (25 AI marks) read about 465 rows; 25 popular coding marks read about 6,660, because each coding question is linked to about 9 companies and the code also scanned the 1,181-row company table. `resource_companies` (one row per marked question) and an in-memory company directory remove both. A per-user stored summary was designed and rejected: after this change a view costs about 3 rows per mark, so the invalidation risk outweighs the saving.
+
+### Rows read per request (measured, warm; before = original code)
+| Request | Before | After | Change |
+|---|---|---|---|
+| Company list (page of 24) | 2,300 | 0 (1 row when a Worker starts or every 10 min) | -100% |
+| Company list, search | 950 | 0 | -100% |
+| Company coding questions + count (Google) | 15,279 | 90 | -99% |
+| Same, filtered | 14,112 | 150 | -99% |
+| Graph (40 companies) | 3,145 | 0 | -100% |
+| Company system design list (Google) | 23,032 | 411 | -98% |
+| Company AI list (Google) | 22,625 | 2 | -100% |
+| AI prep list | 10,846 | 3,330 | -69% |
+| System design prep list | 1,222 | 418 | -66% |
+| Dashboard, light account (25 marks) | 6,661 | 90 | -99% |
+| Dashboard, heaviest account (all 4,075 marked, 60 tracked) | 113,478 | 12,299 | -89% |
+
+Unchanged (already small): company profile 38, behavioral 35, one question 7 to 8, sources 18. The largest remaining public query is the AI prep list (3,330); a precomputed AI page list would remove it if it ever matters.
+
+### CPU per request (local proxy, Node on this PC, answers replayed from memory so only JavaScript is timed)
+Company list 0.15 ms, graph 0.26 ms, company system design list 0.2 ms, AI prep 0.14 ms, light progress list 0.14 ms, light dashboard 0.8 ms, heaviest progress list (228 KB) 2.9 ms, **heaviest dashboard about 7.5 to 9 ms** (before the counting change about 9 to 10 ms), progress write 0.7 ms (includes local SQLite). The Free plan allows 10 ms. This is **not** Cloudflare's measurement: the heaviest dashboard is the one request near the limit and must be confirmed with `wrangler tail` (cpuTime) before sign-in is enabled. Everyone below about 1,000 marks is far under it. If it measures too high on Cloudflare, cap the dashboard's marks per request.
+
+### Capacity, recalculated (projection from the measurements above)
+Same assumptions as the earlier table: 30% of daily users signed in, 6 page views and 3 uncached public API calls per visit, one dashboard of about 200 marks per signed-in user. New per-call figures: public about 150 rows on average (measured range 0 to 3,330), dashboard of 200 marks about 700 rows (about 3 per mark plus 100), progress reads about 30.
+
+| Daily users | Rows read (public + dashboards + progress) | Share of 5M/day | Rows written | Analytics points (published allowance 100k, unverified) |
+|---|---|---|---|---|
+| 100 | about 0.07M | 1% | about 0.7k | about 1k |
+| 500 | about 0.34M | 7% | about 3.5k | about 5k |
+| 1,000 | about 0.67M | 13% | about 7k | about 10k |
+| 5,000 | about 3.35M | 67% | about 36k (36%) | about 52k (before: about 83k) |
+
+Before the changes the same assumptions gave 0.9M, 4.7M, 9.4M and 47M. The old model put the Free plan's ceiling near 500 daily users; the new one puts it near 7,000 on rows read, with the CDN making it higher still because the figures assume nothing is cached. At 5,000 the margin is thin and the other D1 database (users) shares the same account allowance. Worker requests (about 50k at 5,000) and storage are not binding. These are projections: real behaviour depends on how many people sign in, how many questions they mark, and how often the CDN answers instead of the Worker.
+
+### Daily D1 usage (point A)
+The Worker cannot read the account's usage from its own bindings. Cloudflare's GraphQL Analytics API (`d1AnalyticsAdaptiveGroups`, summed `rowsRead` / `rowsWritten`) does return it; verified read-only with the wrangler login token, matching the dashboard, in 5-minute buckets that lag by roughly 10 to 70 minutes. A cron every 15 minutes could store one usage row for the Worker to read and shed load at 60/80/95% (analytics first, then dashboards, never progress writes). Not implemented (not in the approved list), and whether the Worker's own `CF_ANALYTICS_TOKEN` has this scope is unverified. Until then the independent `dashboard_budget` cap (1.5M rows/day for dashboards) is the fail-safe.
+
+### Not changed
+Authentication, account isolation, progress sync and deletion are untouched; their tests (including the real-Worker Playwright journeys) pass.

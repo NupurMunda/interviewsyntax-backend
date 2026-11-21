@@ -139,6 +139,8 @@ of questions a person has Done right now is progress data and is deliberately no
 
 ## Operations
 
+> Since the Free-tier work (local, not deployed) a successful `/v1/ping` writes one analytics point (the track or bot point), not two: the traffic panel's Requests count therefore excludes answered pings; pings still appear under Usage. A failed ping and every other route still write a request point.
+
 1. Set `ADMIN_PASSWORD` (secret), and for the anonymous panels `CF_ANALYTICS_TOKEN` and `CF_ACCOUNT_ID` (read-only Analytics
    token). See `README.md` "Traffic dashboard" for how to set them without displaying them. `USERS_DB` must be bound and
    `AUTH_ENABLED=true`.
