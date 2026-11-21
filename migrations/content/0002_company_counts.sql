@@ -9,6 +9,10 @@
 -- of the 100,000 rows the Free plan allows per day), so apply it on a day with little other write traffic. It reads about 75,000 rows.
 -- Rollback: migrations/down/content/0002_company_counts.sql.
 
+-- Safe to run again: it first drops what it creates, so a repeat or a retry after an interrupted run rebuilds the table (the Worker meanwhile uses the original queries).
+DROP INDEX IF EXISTS idx_cr_company_window_freq;
+DROP TABLE IF EXISTS company_dsa_counts;
+
 CREATE TABLE company_dsa_counts (
   company_id INTEGER NOT NULL REFERENCES companies(id),
   "window" TEXT NOT NULL,

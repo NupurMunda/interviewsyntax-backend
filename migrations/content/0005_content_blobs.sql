@@ -8,6 +8,9 @@
 --
 -- Cost of applying it: 3 rows written; about 9,000 rows read (once). Rollback: migrations/down/content/0005_content_blobs.sql.
 
+-- Safe to run again: it first drops what it creates, so a repeat or a retry after an interrupted run rebuilds the table (the Worker meanwhile uses the original queries).
+DROP TABLE IF EXISTS content_blobs;
+
 CREATE TABLE content_blobs (
   name TEXT PRIMARY KEY,
   json TEXT NOT NULL

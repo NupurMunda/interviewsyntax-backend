@@ -8,6 +8,9 @@
 --
 -- Cost of applying it: about 800 rows written; about 40,000 rows read (once). Rollback: migrations/down/content/0004_company_prep_questions.sql.
 
+-- Safe to run again: it first drops what it creates, so a repeat or a retry after an interrupted run rebuilds the table (the Worker meanwhile uses the original queries).
+DROP TABLE IF EXISTS company_prep_questions;
+
 CREATE TABLE company_prep_questions (
   company_id INTEGER NOT NULL REFERENCES companies(id),
   type_code INTEGER NOT NULL,

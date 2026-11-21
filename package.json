@@ -11,6 +11,7 @@
     "test:d1-local": "node scripts/d1-local-check.mjs",
     "test:content-migration": "node scripts/content-migration-check.mjs",
     "bench": "node scripts/bench.mjs",
+    "rehearse": "node --import tsx scripts/production-rehearsal.mjs",
     "bench:cpu": "node --import tsx scripts/cpu-bench.mjs",
     "test:worker-d1": "node scripts/worker-d1-check.mjs",
     "test:load": "node scripts/load-test.mjs",

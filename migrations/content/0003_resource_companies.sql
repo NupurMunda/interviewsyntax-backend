@@ -8,6 +8,9 @@
 --
 -- Cost of applying it: about 4,100 rows written; about 100,000 rows read (once). Rollback: migrations/down/content/0003_resource_companies.sql.
 
+-- Safe to run again: it first drops what it creates, so a repeat or a retry after an interrupted run rebuilds the table (the Worker meanwhile uses the original queries).
+DROP TABLE IF EXISTS resource_companies;
+
 CREATE TABLE resource_companies (
   resource_id INTEGER PRIMARY KEY REFERENCES resources(id),
   type_code INTEGER NOT NULL,
