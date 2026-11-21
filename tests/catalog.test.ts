@@ -201,3 +201,30 @@ describe('content_blobs (one stored row each) match the live queries', () => {
     expect((await live.listPrep('ai', {}, { limit: 1, offset: 0 })).topics.length).toBeGreaterThan(0);
   });
 });
+
+describe('catalog ordering: the fast comparison and the exact one agree with SQLite (UTF-8 byte order)', () => {
+  // Names chosen so UTF-16 order and code point order differ: an emoji (U+1F600, a surrogate pair) against U+FF21 (fullwidth A), U+4E2D (CJK) and ASCII.
+  const names = ['Zeta', 'alpha', 'Ａlpha', '😀 Emoji Co', '中文 Co', 'Beta', 'beta', 'Ünïcode', 'a', 'A', '𐍈 Gothic', 'ｚ'];
+  const rows = names.map((name, i) => ({ id: i + 1, name, slug: `slug-${i + 1}`, dsa: 1, hld: 0, ai: 0, behavioral: 0, has_profile: 0 }));
+  const byUtf8 = (a: string, b: string) => Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+  const runWith = (list: typeof rows) => (async (sql: string) => (sql.includes('content_blobs') ? [] : sql.includes('company_edges') ? [] : list)) as never;
+
+  it('orders names with characters above U+D800 exactly as SQLite would (code point order)', async () => {
+    const out = await createCatalog(runWith(rows)).list(undefined, 50, 0);
+    expect(out.items.map((i) => i.name)).toEqual([...names].sort(byUtf8));
+  });
+
+  it('orders plain names the same way, with the fast comparison', async () => {
+    const plain = ['Zeta', 'alpha', 'Beta', 'beta', 'a', 'A', 'Alpha 2', 'alpha-1', 'Mid Co'];
+    const list = plain.map((name, i) => ({ id: i + 1, name, slug: `s-${i}`, dsa: 1, hld: 0, ai: 0, behavioral: 0, has_profile: 0 }));
+    const out = await createCatalog(runWith(list)).list(undefined, 50, 0);
+    expect(out.items.map((i) => i.name)).toEqual([...plain].sort(byUtf8));
+  });
+
+  it('searches case-insensitively for ASCII only, as lower() in SQLite does, with the lowercase form made on first use', async () => {
+    const catalog = createCatalog(runWith(rows));
+    expect((await catalog.list('ALPHA', 50, 0)).items.map((i) => i.name).sort()).toEqual(['alpha']);
+    expect((await catalog.list('ａlpha', 50, 0)).total).toBe(0); // fullwidth letters are not folded by lower()
+    expect((await catalog.list('Ａlpha', 50, 0)).items.map((i) => i.name)).toEqual(['Ａlpha']);
+  });
+});
