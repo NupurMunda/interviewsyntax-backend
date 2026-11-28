@@ -58,6 +58,8 @@ export default {
       for (const [type, qid, status] of [['company_dsa', 3, 'done'], ['company_dsa', 4, 'done'], ['company_dsa', 5, 'revisit'], ['ai', 1, 'done'], ['company_dsa', 14, 'done']]) {
         await users.run('INSERT INTO user_progress VALUES (?, ?, ?, ?, 1, ?, ?)', [id, type, qid, status, 'op', ctx.now()]);
       }
+      // The dashboard lists only the companies the person tracks.
+      for (const slug of ['acme', 'globex']) await users.run('INSERT INTO user_companies (user_id, company_slug, tracked, rev, last_op, updated_at) VALUES (?, ?, 1, 1, ?, ?)', [id, slug, `op-${slug}`, ctx.now()]);
       return json(await dashboard(users, content, id, ctx.now()));
     }
     if (path === '/cron') {
