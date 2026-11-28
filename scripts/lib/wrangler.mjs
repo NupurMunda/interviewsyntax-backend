@@ -7,14 +7,17 @@ const bin = new URL('../../node_modules/wrangler/bin/wrangler.js', import.meta.u
 export const runWrangler = (args, options = {}) =>
   execFileSync(process.execPath, [bin, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...options });
 
-export const startWrangler = (args, options = {}) => spawn(process.execPath, [bin, ...args], { stdio: 'ignore', ...options });
+// On Linux and macOS the child leads its own process group, so stopTree can stop workerd together with it (Windows uses taskkill /T).
+export const startWrangler = (args, options = {}) => spawn(process.execPath, [bin, ...args], { stdio: 'ignore', detached: process.platform !== 'win32', ...options });
 
 // Stops the process and every process it started (workerd included), then waits until it is gone.
 export async function stopTree(child) {
   if (!child?.pid) return;
   try {
     if (process.platform === 'win32') execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-    else child.kill('SIGKILL');
+    else {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+    }
   } catch { /* already exited */ }
   await new Promise((resolve) => (child.exitCode !== null || child.signalCode ? resolve() : child.once('exit', resolve)));
 }

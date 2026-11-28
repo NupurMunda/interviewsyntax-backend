@@ -3,7 +3,7 @@
 // Usage: npm run test:worker-d1
 import { execFileSync } from 'node:child_process';
 import { runWrangler, startWrangler, stopTree } from './lib/wrangler.mjs';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -15,7 +15,11 @@ const run = (...a) => runWrangler([...a, '--config', config, '--local', '--persi
 
 let failed = false;
 const check = (name, ok) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); failed ||= !ok; };
+// What the dev server prints is kept, so a failure on another machine (CI) can be diagnosed.
+const devLog = join(state, 'dev.log');
+const logFd = openSync(devLog, 'w');
 let server;
+let ready = false;
 try {
   run('d1', 'execute', 'USERS_DB', '--file', 'migrations/users/0001_users.sql');
   run('d1', 'execute', 'DB', '--file', 'migrations/content/0001_deletion_ledger.sql');
@@ -23,9 +27,8 @@ try {
   const contentSql = join(state, 'content.sql');
   execFileSync(process.execPath, ['--import', 'tsx', join(root, 'scripts/export-d1.mjs'), contentSql], { cwd: root, env: { ...process.env, KB_DB_PATH: join(root, 'fixtures/sample.db') }, stdio: ['ignore', 'ignore', 'inherit'] });
   run('d1', 'execute', 'DB', '--file', contentSql);
-  server = startWrangler(['dev', '--config', config, '--local', '--persist-to', state, '--port', String(port)], { cwd: root });
+  server = startWrangler(['dev', '--config', config, '--local', '--persist-to', state, '--port', String(port)], { cwd: root, stdio: ['ignore', logFd, logFd] });
   const get = async (path) => (await fetch(`http://127.0.0.1:${port}${path}`)).json();
-  let ready = false;
   for (let i = 0; i < 60 && !ready; i++) { try { await fetch(`http://127.0.0.1:${port}/x`); ready = true; } catch { await new Promise((r) => setTimeout(r, 1000)); } }
   check('worker starts', ready);
 
@@ -57,8 +60,13 @@ try {
   check('the report queries (strftime, EXISTS, joins) run on D1', an.weekly >= 1 && an.monthly >= 1 && typeof an.d1 === 'number');
   check('days older than 13 months are folded into anonymous totals on D1 and their per-person rows deleted', an.folded === 1 && an.old.active_users === 1 && an.old.marks_done === 4 && an.oldLeft === 0);
   check('account deletion removes the activity rows on D1 (foreign key cascade)', an.deleted === 'complete' && an.afterDelete === 0);
+} catch (error) {
+  console.log(`FAIL unexpected error: ${error.stack ?? error}`);
+  failed = true;
 } finally {
   await stopTree(server);
+  closeSync(logFd);
+  if (failed) console.log(['--- dev server output (last 40 lines) ---', ...readFileSync(devLog, 'utf8').split('\n').slice(-40), '---'].join('\n'));
   await new Promise((r) => setTimeout(r, 2000));
   try { rmSync(state, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); } catch { /* temp dir; the OS cleans it */ }
 }
