@@ -52,7 +52,7 @@ All days are **UTC**. "Today" is still in progress, so "yesterday" is the latest
 | Questions marked Done / Revisit | **Events**: times a question was set to Done or Revisit (a transition, not a retry, not a conflict, not a reset). Setting the same question twice counts twice. |
 | Companies tracked | Times a company was switched to tracked (un-tracking is not counted). |
 | Dashboard usage | Dashboard opens, and the number of distinct people who opened it that day. |
-| Unique visitors | Per day, distinct daily visitor hashes on page-view pings. Includes signed-in people browsing. |
+| Visitor-days (traffic report) | Per day, distinct daily visitor hashes on page-view pings. Includes signed-in people browsing. |
 | Sign-in conversion | `completed / started` sign-ins in the window. Steps: `start` (sign-in begun), `complete`, `new` (a first sign-in), `cancelled` (declined at Google), `failed`. |
 
 ### Registered accounts versus anonymous visitors

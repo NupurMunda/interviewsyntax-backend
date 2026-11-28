@@ -209,13 +209,16 @@ h1{margin:0;font-size:24px}h2{margin:0 0 8px;font-size:17px}
 nav a{color:var(--accent);margin-right:12px;font-size:13px}
 footer{color:var(--muted);font-size:12px}`;
 
+// "1 day", not "1 days".
+const dayCount = (n: number): string => `${n} ${n === 1 ? 'day' : 'days'}`;
+
 export function renderHtml(r: Report, { generated = new Date(), sample = false, periods = [] as number[] } = {}): string {
   const card = (title: string, value: string, note = '') => `<div class="card"><div class="muted">${esc(title)}</div><div class="big">${esc(value)}</div><div class="muted">${esc(note)}</div></div>`;
   const section = (title: string, body: string, note = '') => `<section><h2>${esc(title)}</h2>${note ? `<p class="muted">${esc(note)}</p>` : ''}${body}</section>`;
   const unavailable = r.unavailable.length
     ? `<section class="warn"><h2>Some panels could not be loaded</h2><ul>${r.unavailable.map((u) => `<li><b>${esc(u.name)}</b>: ${esc(u.error)}</li>`).join('')}</ul></section>`
     : '';
-  const switcher = periods.length ? `<nav>${periods.map((d) => (d === r.days ? `<b>${d} days</b> ` : `<a href="?days=${d}">${d} days</a>`)).join('')}</nav>` : '';
+  const switcher = periods.length ? `<nav>${periods.map((d) => (d === r.days ? `<b>${dayCount(d)}</b> ` : `<a href="?days=${d}">${dayCount(d)}</a>`)).join('')}</nav>` : '';
   const outcome = [
     { label: 'Successful', n: r.ok }, { label: 'Rate limited (429)', n: r.rateLimited },
     { label: 'Client errors (other 4xx)', n: r.clientErrors }, { label: 'Server errors (5xx)', n: r.serverErrors },
@@ -224,13 +227,13 @@ export function renderHtml(r: Report, { generated = new Date(), sample = false, 
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
 <title>InterviewSyntax traffic</title>
 <style>${STYLE}</style></head><body><main>
-<header><h1>InterviewSyntax traffic</h1><div class="muted">Last ${esc(r.days)} days${sample ? ' · SAMPLE DATA, not real traffic' : ''} · generated ${esc(generated.toISOString().replace('T', ' ').slice(0, 16))} UTC</div>${switcher}</header>
+<header><h1>InterviewSyntax traffic</h1><div class="muted">Last ${dayCount(r.days)}${sample ? ' · SAMPLE DATA, not real traffic' : ''} · generated ${esc(generated.toISOString().replace('T', ' ').slice(0, 16))} UTC</div>${switcher}</header>
 ${unavailable}
 <div class="grid">
 ${card('Requests that reached the server', fmt(r.total), 'cached views are not counted')}
 ${card('Success rate', pct(r.successRate), 'status below 400')}
 ${card('Failure rate', pct(r.failureRate), `${fmt(r.serverErrors)} server errors (5xx)`)}
-${card('Unique visitors', fmt(r.visitors), 'counted per day, anonymous')}
+${card('Visitor-days', fmt(r.visitors), 'distinct visitors each day, added up; anonymous')}
 ${card('Response time', `${ms(r.p50)} median`, `${ms(r.p95)} for the slowest 5%`)}
 </div>
 ${section('Requests per day', trend(r.daily))}

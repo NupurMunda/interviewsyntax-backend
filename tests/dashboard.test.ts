@@ -39,6 +39,16 @@ describe('report', () => {
     expect(esc(`"'&<>`)).toBe('&quot;&#39;&amp;&lt;&gt;');
   });
 
+  it('says "1 day", never "1 days", and names the visitor count honestly', () => {
+    const html = renderHtml(buildReport({}, 1), { periods: [1, 7] });
+    expect(html).toContain('Last 1 day');
+    expect(html).toContain('<b>1 day</b>');
+    expect(html).toContain('>7 days</a>');
+    expect(html).not.toContain('1 days');
+    expect(html).toContain('Visitor-days');
+    expect(html).not.toContain('Unique visitors');
+  });
+
   it('renders the sample data and builds one query per panel', () => {
     const html = renderHtml(buildReport(sampleRaw(7), 7), { sample: true });
     expect(html).toContain('SAMPLE DATA');

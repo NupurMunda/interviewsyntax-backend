@@ -89,7 +89,7 @@ ${g.unavailable.length ? `<section class="warn"><h2>Some panels could not be loa
 <div class="grid">
 ${card('Registered accounts, ever', fmt(m.registrations.total), `${fmt(m.registrations.currentAccounts)} exist now, ${fmt(m.registrations.deleted)} deleted`)}
 ${card('New today', fmt(m.registrations.today), `${fmt(m.registrations.last7)} in 7 days · ${fmt(m.registrations.last30)} in 30`)}
-${card('Unique visitors today', g.visitorDays ? fmt(visitorsToday) : 'n/a', `${fmt(visitorTotal)} visitor-days in ${days} days`)}
+${card('Unique visitors today', g.visitorDays ? fmt(visitorsToday) : 'n/a', `${fmt(visitorTotal)} visitor-days in ${days === 1 ? '1 day' : `${days} days`}`)}
 ${card('Sign-in conversion', f && started ? pctText(Math.round(((f.complete ?? 0) / started) * 1000) / 10) : 'n/a', `${fmt(f?.complete ?? 0)} of ${fmt(started)} sign-ins started`)}
 </div>
 <div class="two">
