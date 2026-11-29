@@ -22,6 +22,7 @@ const state = mkdtempSync(join(tmpdir(), 'iw-e2e-'));
 const run = (...a) => runWrangler([...a, '--config', config, '--local', '--persist-to', state], { cwd: root });
 
 run('d1', 'execute', 'USERS_DB', '--file', 'migrations/users/0001_users.sql');
+run('d1', 'execute', 'USERS_DB', '--file', 'migrations/users/0002_user_lessons.sql');
 run('d1', 'execute', 'DB', '--file', 'migrations/content/0001_deletion_ledger.sql');
 const contentSql = join(state, 'content.sql');
 execFileSync(process.execPath, ['--import', 'tsx', join(root, 'scripts/export-d1.mjs'), contentSql], { cwd: root, env: { ...process.env, KB_DB_PATH: process.env.E2E_KB_DB ?? join(root, 'fixtures/sample.db') }, stdio: 'ignore' });

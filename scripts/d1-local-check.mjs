@@ -19,6 +19,7 @@ database_id = "00000000-0000-0000-0000-000000000000"
 `);
 writeFileSync(join(dir, 'x.js'), 'export default {}');
 copyFileSync(new URL('../migrations/users/0001_users.sql', import.meta.url), join(dir, '0001_users.sql'));
+copyFileSync(new URL('../migrations/users/0002_user_lessons.sql', import.meta.url), join(dir, '0002_user_lessons.sql'));
 writeFileSync(join(dir, 'fail.sql'), `INSERT INTO users (public_ref, google_sub, created_at) VALUES ('r','s',1);
 INSERT INTO user_progress VALUES (1,'ai',1,'done',1,'o',1);
 INSERT INTO user_progress VALUES (999,'ai',1,'done',1,'o',1);`);
@@ -27,6 +28,7 @@ let failed = false;
 const check = (name, ok) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}`); failed ||= !ok; };
 try {
   wrangler('--file', '0001_users.sql');
+  wrangler('--file', '0002_user_lessons.sql');
   check('migration applies', rows('SELECT COUNT(*) n FROM users').n === 0);
   let rejected = false;
   try { wrangler('--file', 'fail.sql'); } catch { rejected = true; }

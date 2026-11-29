@@ -22,6 +22,7 @@ let server;
 let ready = false;
 try {
   run('d1', 'execute', 'USERS_DB', '--file', 'migrations/users/0001_users.sql');
+  run('d1', 'execute', 'USERS_DB', '--file', 'migrations/users/0002_user_lessons.sql');
   run('d1', 'execute', 'DB', '--file', 'migrations/content/0001_deletion_ledger.sql');
   // Public content for the dashboard check: the test fixture, exported the same way production content is.
   const contentSql = join(state, 'content.sql');

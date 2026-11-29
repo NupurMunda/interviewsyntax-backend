@@ -4,6 +4,8 @@ Status: **implemented in Phase 4** (`src/user/queries.ts`, routes in `src/user/r
 
 ## The rule
 
+Course progress (System Design Foundations) follows exactly the same rule in its own table, `user_lessons` (`migrations/users/0002_user_lessons.sql`, additive; rollback in `migrations/down/users/`). A lesson is named by its slug and checked against the fixed list in `src/user/lesson-slugs.ts`; routes `GET /v1/me/lessons` and `PUT /v1/me/lessons/:slug` take the same `status` (`done`, `revisit`, `none`), `baseRev` and `opId`. It is deliberately kept out of the dashboard query (the expensive request, with its own read budget): the dashboard page reads the at most 77 rows from `/v1/me/lessons` itself. The migration must be applied to the users database before a Worker with these routes is deployed.
+
 A write carries `baseRev`: the revision the client last saw for that question (`0` = it has never seen a row). The server applies it only if `baseRev` equals the current revision. A missing row is revision 0. The same rule applies to `user_progress` and `user_companies`. Server clocks only fill `updated_at` for display; no client clock is used.
 
 `PUT /me/progress {type, id, status, baseRev, opId}` (`opId` is a client UUID, the idempotency key). Statements are issued from the Worker, so each is atomic in D1 (D1 serialises writes to one database).

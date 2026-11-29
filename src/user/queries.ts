@@ -47,6 +47,11 @@ const COMPANIES: Table = {
   insert: '(user_id, company_slug, tracked, rev, last_op, updated_at)', keyMarks: '?, ?',
 };
 
+const LESSONS: Table = {
+  name: 'user_lessons', keyWhere: 'user_id = ? AND lesson_slug = ?', value: 'status',
+  insert: '(user_id, lesson_slug, status, rev, last_op, updated_at)', keyMarks: '?, ?',
+};
+
 export type WriteResult =
   | { outcome: 'applied' | 'duplicate'; value: string | number; rev: number }
   | { outcome: 'conflict'; value: string | number | null; rev: number };
@@ -67,6 +72,9 @@ async function cas(db: Db, t: Table, key: unknown[], value: string | number, bas
 export const writeProgress = (db: Db, userId: number, type: QuestionType, id: number, status: Status, baseRev: number, opId: string, now: number) =>
   cas(db, PROGRESS, [userId, type, id], status, baseRev, opId, now);
 
+export const writeLesson = (db: Db, userId: number, slug: string, status: Status, baseRev: number, opId: string, now: number) =>
+  cas(db, LESSONS, [userId, slug], status, baseRev, opId, now);
+
 export const writeCompany = (db: Db, userId: number, slug: string, tracked: boolean, baseRev: number, opId: string, now: number) =>
   cas(db, COMPANIES, [userId, slug], tracked ? 1 : 0, baseRev, opId, now);
 
@@ -75,6 +83,12 @@ export const writeCompany = (db: Db, userId: number, slug: string, tracked: bool
 export async function listProgress(db: Db, userId: number) {
   const rows = await db.run('SELECT question_type, question_id, status, rev FROM user_progress WHERE user_id = ? ORDER BY question_type, question_id', [userId]);
   return rows.map((r) => ({ type: r.question_type as QuestionType, id: Number(r.question_id), status: r.status as Status, rev: Number(r.rev) }));
+}
+
+// The person's course progress: at most one row per lesson (77), so it is read whole.
+export async function listLessons(db: Db, userId: number) {
+  const rows = await db.run('SELECT lesson_slug, status, rev FROM user_lessons WHERE user_id = ? ORDER BY lesson_slug', [userId]);
+  return rows.map((r) => ({ slug: String(r.lesson_slug), status: r.status as Status, rev: Number(r.rev) }));
 }
 
 export async function listCompanies(db: Db, userId: number) {

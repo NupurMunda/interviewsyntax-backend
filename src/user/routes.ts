@@ -8,7 +8,8 @@ import type { RateLimiter } from '../rate-limit';
 import { StoreUnavailableError } from '../store/types';
 import { recordCounts, type ActivityCounts } from './activity';
 import { BudgetExceeded, correct, estimateDashboardRows, reserveDashboard, type Reservation } from './budget';
-import { companyExists, dashboard, listCompanies, listMarks, listProgress, questionExists, QUESTION_TYPES, writeCompany, writeProgress } from './queries';
+import { isLesson } from './lesson-slugs';
+import { companyExists, dashboard, listCompanies, listLessons, listMarks, listProgress, questionExists, QUESTION_TYPES, writeCompany, writeLesson, writeProgress } from './queries';
 
 export interface UserRouteHelpers {
   cfg: AuthConfig;
@@ -31,6 +32,7 @@ const baseRev = z.number().int().min(0).max(1_000_000);
 const progressBody = z.object({
   type: z.enum(QUESTION_TYPES), id: z.number().int().positive().max(2_147_483_647), status: z.enum(['done', 'revisit', 'none']), baseRev, opId,
 }).strict();
+const lessonBody = z.object({ status: z.enum(['done', 'revisit', 'none']), baseRev, opId }).strict();
 const companyBody = z.object({ tracked: z.boolean(), baseRev, opId }).strict();
 const marksQuery = z.object({ type: z.enum(QUESTION_TYPES), status: z.enum(['all', 'done', 'revisit']).default('all'), page: z.coerce.number().int().min(1).max(400).default(1) }).strict();
 const deleteBody = z.object({ confirm: z.string().max(100) }).strict();
@@ -87,6 +89,26 @@ export function registerUserRoutes(app: Hono, h: UserRouteHelpers) {
     if (r.outcome === 'conflict') return error(c, 409, 'conflict', 'changed elsewhere', { current: { status: r.value ?? 'none', rev: r.rev } });
     if (r.outcome === 'applied' && (status === 'done' || status === 'revisit')) await count(g.session.userId, status === 'done' ? { done: 1 } : { revisit: 1 });
     return c.json({ data: { type, id, status: r.value, rev: r.rev, duplicate: r.outcome === 'duplicate' } });
+  }));
+
+  // Course progress (System Design Foundations): the same three statuses and the same revision rule as questions.
+  app.get('/v1/me/lessons', guarded(async (c) => {
+    const session = await h.authed(c);
+    if (session instanceof Response) return session;
+    const { allowed, retryAfter } = await h.listLimiter.check(`l:${session.userId}`);
+    if (!allowed) { c.header('Retry-After', String(retryAfter)); return error(c, 429, 'rate_limited', 'too many requests, slow down'); }
+    return c.json({ data: { items: await listLessons(h.users, session.userId) } });
+  }));
+
+  app.put('/v1/me/lessons/:slug', guarded(async (c) => {
+    const slug = c.req.param('slug') ?? '';
+    if (!SLUG.test(slug) || !isLesson(slug)) return error(c, 404, 'unknown_lesson', 'no such lesson');
+    const g = await writeGuard(c, lessonBody);
+    if (g instanceof Response) return g;
+    const r = await writeLesson(h.users, g.session.userId, slug, g.body.status, g.body.baseRev, g.body.opId, h.now());
+    if (r.outcome === 'conflict') return error(c, 409, 'conflict', 'changed elsewhere', { current: { status: r.value ?? 'none', rev: r.rev } });
+    if (r.outcome === 'applied' && (g.body.status === 'done' || g.body.status === 'revisit')) await count(g.session.userId, g.body.status === 'done' ? { done: 1 } : { revisit: 1 });
+    return c.json({ data: { slug, status: r.value, rev: r.rev, duplicate: r.outcome === 'duplicate' } });
   }));
 
   app.get('/v1/me/companies', guarded(async (c) => {
